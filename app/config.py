@@ -1,9 +1,31 @@
 import os
+from datetime import datetime
+from zoneinfo import ZoneInfo
 from dotenv import load_dotenv
 
 load_dotenv()
 
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN")
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 DATABASE_URL = os.getenv("DATABASE_URL")
+
+# Model used by the agent loop and ask_llm. Change here to switch models.
+LLM_MODEL = os.getenv("LLM_MODEL", "openai/gpt-oss-120b")
+
+# Telegram sends this in X-Telegram-Bot-Api-Secret-Token. Set it with setWebhook's secret_token.
+TELEGRAM_WEBHOOK_SECRET = os.getenv("TELEGRAM_WEBHOOK_SECRET")
+
+# Comma-separated Telegram chat IDs allowed to use the bot. Empty means anyone.
+ALLOWED_CHAT_IDS = {
+    int(x) for x in os.getenv("ALLOWED_CHAT_IDS", "").replace(" ", "").split(",") if x
+}
+
+# Key for the REST API and debug endpoints (X-API-Key header). Unset means they are disabled.
+API_KEY = os.getenv("API_KEY")
+
+TIMEZONE = ZoneInfo(os.getenv("TIMEZONE", "Asia/Kolkata"))
+
+
+def now_local() -> datetime:
+    """Current time in the user's timezone, naive, to match the naive TIMESTAMP columns."""
+    return datetime.now(TIMEZONE).replace(tzinfo=None)

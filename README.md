@@ -8,14 +8,14 @@ A powerful, AI-integrated personal assistant that lives in your Telegram. Design
 - **Event Scheduling**: Manage upcoming events and schedules.
 - **Personal Memory**: A digital "second brain" to store and retrieve important facts.
 - **Dual Interface**:
-  - **Telegram Bot**: Direct command-based interaction (`/today`, `/tasks`, etc.).
-  - **REST API**: Fully documented Swagger UI for programmatic access.
-- **AI-Powered**: Integrated with **Groq (Llama 3)** for natural conversation.
+  - **Telegram Bot**: Natural chat. The agent decides when to call tools. Slash commands (`/today`, `/tasks`, etc.) still work as shortcuts.
+  - **REST API**: Swagger UI for programmatic access, protected by `X-API-Key`.
+- **AI-Powered**: Groq (`openai/gpt-oss-120b`) with tool calling for natural conversation.
 
 ## 🛠️ Tech Stack
 - **Backend**: FastAPI (Python)
-- **Database**: SQLite
-- **LLM**: Groq API (Llama 3.3 70B)
+- **Database**: PostgreSQL (Neon.tech)
+- **LLM**: Groq API (`openai/gpt-oss-120b`, set with `LLM_MODEL`)
 - **Deployment**: Render.com
 - **Interface**: Telegram Bot API
 
@@ -50,25 +50,30 @@ If you want to host your own version of this agent, follow these steps:
    ```env
    TELEGRAM_TOKEN=your_telegram_bot_token
    GROQ_API_KEY=your_groq_api_key
+   DATABASE_URL=postgresql://...
+   TELEGRAM_WEBHOOK_SECRET=some_random_string
+   ALLOWED_CHAT_IDS=your_chat_id
+   API_KEY=some_random_string
    ```
+   See `.env.example` for all options.
 
 ### 3. Telegram Bot Setup
 1. Message [@BotFather](https://t.me/botfather) on Telegram.
 2. Create a new bot and copy the **API Token**.
 3. Set your bot's domain (once deployed) using the Webhook URL:
-   `https://api.telegram.org/bot<TOKEN>/setWebhook?url=https://<YOUR_APP_URL>/webhook`
+   `https://api.telegram.org/bot<TOKEN>/setWebhook?url=https://<YOUR_APP_URL>/webhook&secret_token=<TELEGRAM_WEBHOOK_SECRET>`
 
 ### 4. Deployment
 This project is pre-configured for **Render**.
 1. Push your code to GitHub.
 2. Create a "Web Service" on Render.
-3. Add your `TELEGRAM_TOKEN` and `GROQ_API_KEY` to the Environment tab.
+3. Add the variables from `.env.example` to the Environment tab.
 
 ---
 
 ## 📅 Roadmap & Future Plans
 
-- [ ] **Phase 4: AI Tool Calling**: Move beyond commands. The AI will understand natural language like *"Remind me to call the doctor tomorrow"* and automatically call the `create_task` function.
+- [x] **Phase 4: AI Tool Calling**: Move beyond commands. The AI will understand natural language like *"Remind me to call the doctor tomorrow"* and automatically call the `create_task` function.
 - [ ] **Phase 5: Daily Briefings**: Automated morning messages summarizing your day's tasks, events, and habit streaks.
 - [ ] **Phase 6: Advanced Integrations (n8n)**: Connecting the agent to external tools like Google Calendar, Gmail, and Notion.
 - [ ] **Phase 7: Vector Memory**: Using RAG (Retrieval-Augmented Generation) to handle thousands of personal memories efficiently.

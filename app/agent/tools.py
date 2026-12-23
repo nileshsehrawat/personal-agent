@@ -53,14 +53,14 @@ def list_tasks_tool(user_id: int, task_status: Optional[str] = None):
     name="complete_task",
     description="Mark a task as completed using its task ID.",
     args_schema=CompleteTaskArgs,
-    requires_user_id=False
+    requires_user_id=True
 )
-def complete_task_tool(task_id: str):
+def complete_task_tool(user_id: int, task_id: str):
     try:
         id_val = int(task_id)
     except ValueError:
         return {"success": False, "message": f"Invalid task ID format: '{task_id}'. Must be a number."}
-    success = task_service.complete_task(id_val)
+    success = task_service.complete_task(user_id, id_val)
     if success:
         return {"success": True, "message": f"Task {task_id} marked as completed."}
     return {"success": False, "message": f"Task {task_id} not found."}
@@ -70,14 +70,14 @@ def complete_task_tool(task_id: str):
     name="delete_task",
     description="Delete/remove a task using its task ID.",
     args_schema=DeleteTaskArgs,
-    requires_user_id=False
+    requires_user_id=True
 )
-def delete_task_tool(task_id: str):
+def delete_task_tool(user_id: int, task_id: str):
     try:
         id_val = int(task_id)
     except ValueError:
         return {"success": False, "message": f"Invalid task ID format: '{task_id}'. Must be a number."}
-    success = task_service.delete_task(id_val)
+    success = task_service.delete_task(user_id, id_val)
     if success:
         return {"success": True, "message": f"Task {task_id} deleted."}
     return {"success": False, "message": f"Task {task_id} not found."}
@@ -123,14 +123,14 @@ def list_habits_tool(user_id: int):
     name="log_habit",
     description="Log/mark a habit as completed/done for today.",
     args_schema=LogHabitArgs,
-    requires_user_id=False
+    requires_user_id=True
 )
-def log_habit_tool(habit_id: str):
+def log_habit_tool(user_id: int, habit_id: str):
     try:
         id_val = int(habit_id)
     except ValueError:
         return {"success": False, "message": f"Invalid habit ID format: '{habit_id}'. Must be a number."}
-    success = habit_service.log_habit(id_val)
+    success = habit_service.log_habit(user_id, id_val)
     if success:
         return {"success": True, "message": f"Habit {habit_id} logged successfully for today."}
     return {"success": False, "message": f"Could not log habit {habit_id}. It may already be logged for today or does not exist."}
@@ -140,13 +140,15 @@ def log_habit_tool(habit_id: str):
     name="get_habit_streak",
     description="Get the current daily/weekly streak count for a habit.",
     args_schema=GetHabitStreakArgs,
-    requires_user_id=False
+    requires_user_id=True
 )
-def get_habit_streak_tool(habit_id: str):
+def get_habit_streak_tool(user_id: int, habit_id: str):
     try:
         id_val = int(habit_id)
     except ValueError:
         return {"success": False, "message": f"Invalid habit ID format: '{habit_id}'. Must be a number."}
+    if not any(h[0] == id_val for h in habit_service.list_habits(user_id)):
+        return {"success": False, "message": f"Habit {habit_id} not found."}
     streak = habit_service.get_streak(id_val)
     return {"habit_id": habit_id, "streak": streak}
 
@@ -248,14 +250,14 @@ def list_memories_tool(user_id: int):
     name="delete_memory",
     description="Delete a stored memory or fact by its ID.",
     args_schema=DeleteMemoryArgs,
-    requires_user_id=False
+    requires_user_id=True
 )
-def delete_memory_tool(memory_id: str):
+def delete_memory_tool(user_id: int, memory_id: str):
     try:
         id_val = int(memory_id)
     except ValueError:
         return {"success": False, "message": f"Invalid memory ID format: '{memory_id}'. Must be a number."}
-    success = memory_service.delete_memory(id_val)
+    success = memory_service.delete_memory(user_id, id_val)
     if success:
         return {"success": True, "message": f"Memory {memory_id} deleted."}
     return {"success": False, "message": f"Memory {memory_id} not found."}
