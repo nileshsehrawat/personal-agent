@@ -13,6 +13,8 @@ def get_or_create_user(telegram_id, username):
         )
         user_id = cursor.fetchone()[0]
         conn.commit()
+        from app.services.schedule_service import seed_defaults
+        seed_defaults(user_id)
     else:
         user_id = user[0]
         

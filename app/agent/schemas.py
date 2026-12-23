@@ -1,20 +1,68 @@
 from pydantic import BaseModel, Field
-from typing import Optional
+from typing import Literal, Optional
 
-# Tasks Tool Arguments
-class CreateTaskArgs(BaseModel):
-    title: str = Field(..., description="The title of the task (e.g. 'Buy milk')")
-    description: Optional[str] = Field(None, description="Optional detailed description of the task")
-    due_date: Optional[str] = Field(None, description="Optional due date in ISO format or YYYY-MM-DD")
+# Todo Tool Arguments
+Priority = Literal["urgent", "high", "medium", "low"]
+Window = Literal["today", "overdue", "week", "later", "nodate", "month", "all"]
 
-class ListTasksArgs(BaseModel):
-    task_status: Optional[str] = Field(None, description="Filter tasks by status: 'pending' or 'completed'")
+class AddTodoArgs(BaseModel):
+    title: str = Field(..., description="Short, action-first title, e.g. 'Call mom'")
+    area: Optional[str] = Field(None, description="Area such as Work, Personal, Projects, Learning. Reuse an existing area when one fits.")
+    project: Optional[str] = Field(None, description="Optional project name, e.g. personal-agent. Reuse existing names.")
+    priority: Optional[Priority] = Field(None, description="Default medium. urgent only when the user says it is urgent or ASAP.")
+    due_date: Optional[str] = Field(None, description="YYYY-MM-DD. 'this week' means this Sunday. Omit when no date was given.")
+    due_time: Optional[str] = Field(None, description="HH:MM 24-hour, only when the user gave a time")
+    notes: Optional[str] = Field(None, description="Extra details")
 
-class CompleteTaskArgs(BaseModel):
-    task_id: str = Field(..., description="The unique ID of the task to complete")
+class FindTodosArgs(BaseModel):
+    status: Optional[Literal["open", "done", "cancelled", "all"]] = Field("open", description="open = not finished. done = completed log.")
+    window: Optional[Window] = Field("all", description=(
+        "For open todos: today (overdue + due today + urgent), overdue, week (due by Sunday), later, nodate, all. "
+        "For done todos, by completion time: today, week, month, all."))
+    area: Optional[str] = Field(None, description="Filter by area")
+    project: Optional[str] = Field(None, description="Filter by project")
+    priority: Optional[Priority] = Field(None, description="Filter by priority")
+    text: Optional[str] = Field(None, description="Words to search in title and notes")
 
-class DeleteTaskArgs(BaseModel):
-    task_id: str = Field(..., description="The unique ID of the task to delete")
+class UpdateTodoArgs(BaseModel):
+    todo_id: str = Field(..., description="ID of the todo")
+    title: Optional[str] = Field(None, description="New title")
+    area: Optional[str] = Field(None, description="New area")
+    project: Optional[str] = Field(None, description="New project; empty string removes it")
+    priority: Optional[Priority] = Field(None, description="New priority")
+    status: Optional[Literal["todo", "doing", "cancelled"]] = Field(None, description="doing = started; cancelled = dropped")
+    due_date: Optional[str] = Field(None, description="New due date YYYY-MM-DD; empty string removes the date")
+    due_time: Optional[str] = Field(None, description="New time HH:MM; empty string removes the time")
+    notes: Optional[str] = Field(None, description="Replace the notes")
+
+class TodoIdArgs(BaseModel):
+    todo_id: str = Field(..., description="ID of the todo")
+
+class UndoArgs(BaseModel):
+    pass
+
+# Schedule Tool Arguments
+class AddScheduleArgs(BaseModel):
+    name: str = Field(..., description="Short name, e.g. 'Timesheet reminder'")
+    time_of_day: str = Field(..., description="HH:MM 24-hour, user's local time")
+    instruction: str = Field(..., description="What to send at that time, written as an instruction to yourself")
+    days: Optional[str] = Field("daily", description="daily, weekdays, weekends, or a list like mon,wed,fri")
+    todo_buttons: Optional[bool] = Field(False, description="Attach Done/+1h/Tomorrow buttons for today's todos")
+
+class ListSchedulesArgs(BaseModel):
+    pass
+
+class UpdateScheduleArgs(BaseModel):
+    schedule_id: str = Field(..., description="ID of the schedule")
+    name: Optional[str] = Field(None, description="New name")
+    time_of_day: Optional[str] = Field(None, description="New time HH:MM")
+    days: Optional[str] = Field(None, description="daily, weekdays, weekends, or mon,wed,fri")
+    instruction: Optional[str] = Field(None, description="New full instruction for what the message should contain")
+    todo_buttons: Optional[bool] = Field(None, description="Attach todo buttons")
+    enabled: Optional[bool] = Field(None, description="false pauses the schedule")
+
+class ScheduleIdArgs(BaseModel):
+    schedule_id: str = Field(..., description="ID of the schedule")
 
 # Habits Tool Arguments
 class ListHabitsArgs(BaseModel):

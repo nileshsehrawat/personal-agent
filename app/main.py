@@ -4,22 +4,23 @@ import secrets
 from fastapi import APIRouter, BackgroundTasks, Depends, FastAPI, Header, HTTPException, Request
 from typing import Optional
 
-from app.config import ALLOWED_CHAT_IDS, API_KEY, TELEGRAM_WEBHOOK_SECRET
+from app.config import ALLOWED_CHAT_IDS, API_KEY, CRON_SECRET, TELEGRAM_WEBHOOK_SECRET
 
 from app.llm_service import ask_llm
-from app.telegram_service import send_message, send_typing
+from app.telegram_service import answer_callback, edit_buttons, send_message, send_typing
+from app import scheduler
 from app.db_service import init_db
 from app.agent import run_agent
 from app.services import (
     user_service,
-    task_service,
+    todo_service,
     habit_service,
     event_service,
     memory_service,
     chat_history_service
 )
 from app.schemas import (
-    TaskCreate, TaskResponse,
+    TodoCreate,
     HabitCreate, HabitResponse,
     EventCreate, EventResponse,
     MemoryCreate, MemoryResponse
@@ -54,6 +55,12 @@ def root():
     return {"status": "running", "message": "Personal Agent API is active"}
 
 # --- COMMAND ROUTER ---
+def _todo_text(t) -> str:
+    pub = todo_service.to_public(t)
+    bits = [b for b in (pub["priority"] if pub["priority"] != "medium" else None, pub["due"]) if b]
+    return f"`#{t['id']}` {t['title']}" + (f" ({', '.join(bits)})" if bits else "")
+
+
 def handle_command(command_text: str, user_id: int, username: str):
     parts = command_text.split(" ", 1)
     cmd = parts[0].lower()
@@ -64,12 +71,14 @@ def handle_command(command_text: str, user_id: int, username: str):
         return (
             f"Hello {username}! I'm your Personal Agent.\n\n"
             "*Commands Index:*\n"
+            "Just talk to me: \"remind me to pay rent Friday\", \"what's on my plate?\", \"done with the report\".\n\n"
             "📅 /today - Daily overview\n\n"
-            "*Tasks*\n"
-            "📝 /tasks - List pending\n"
-            "➕ /addtask <title>\n"
+            "*Todos*\n"
+            "📝 /todos - List open todos\n"
+            "➕ /add <title>\n"
             "✅ /done <id> - Complete\n"
-            "❌ /deltask <id> - Delete\n\n"
+            "❌ /del <id> - Delete\n"
+            "↩️ /undo - Undo last change\n\n"
             "*Habits*\n"
             "🔥 /habits - List habits & streaks\n"
             "➕ /addhabit <name>\n"
@@ -84,67 +93,42 @@ def handle_command(command_text: str, user_id: int, username: str):
         )
 
     if cmd == "/today":
-        tasks = task_service.list_tasks(user_id, status='pending')
+        todos = todo_service.find_todos(user_id, status="open", window="today")
         events = event_service.upcoming_events(user_id, limit=3)
         habits = habit_service.list_habits(user_id)
-        memories = memory_service.list_memories(user_id)
 
-        summary = f"Good Day, {username}!\n\n"
-        
-        summary += "📝 *Tasks*\n"
-        if tasks:
-            summary += "\n".join([f"• [{t[0]}] {t[2]}" for t in tasks])
-        else:
-            summary += "No pending tasks."
-        
-        summary += "\n\n📅 *Upcoming Events*\n"
-        if events:
-            summary += "\n".join([f"• {e[2]} ({e[3]})" for e in events])
-        else:
-            summary += "No upcoming events."
-
-        summary += "\n\n🔥 *Habit Streaks*\n"
-        if habits:
-            habit_list = []
-            for h in habits:
-                streak = habit_service.get_streak(h[0])
-                habit_list.append(f"[{h[0]}] {h[2]}: {streak} days")
-            summary += "\n".join(habit_list)
-        else:
-            summary += "No habits tracked."
-
-        summary += "\n\n💡 *Memories*\n"
-        if memories:
-            summary += "\n".join([f"• [{m[0]}] {m[2]}" for m in memories[:3]])
-        else:
-            summary += "No memories yet."
-            
+        summary = f"Good day, {username}!\n\n📝 *Todos for today*\n"
+        summary += "\n".join(_todo_text(t) for t in todos) if todos else "Nothing due today."
+        summary += "\n\n📅 *Upcoming events*\n"
+        summary += "\n".join(f"• {e[2]} ({e[3]})" for e in events) if events else "No upcoming events."
+        summary += "\n\n🔥 *Habit streaks*\n"
+        summary += "\n".join(f"[{h[0]}] {h[2]}: {habit_service.get_streak(h[0])} days" for h in habits) if habits else "No habits tracked."
         return summary
 
-    # --- TASK COMMANDS ---
-    if cmd == "/addtask":
-        if not args: return "Usage: /addtask <task title>"
-        task_id = task_service.create_task(user_id, args)
-        return f"✅ Task added! (ID: {task_id})"
+    # --- TODO COMMANDS ---
+    if cmd in ("/add", "/addtask"):
+        if not args: return "Usage: /add <title>"
+        todo = todo_service.add_todo(user_id, args)
+        return f"✅ Added #{todo['id']}: {todo['title']}"
 
-    if cmd == "/tasks":
-        tasks = task_service.list_tasks(user_id, status='pending')
-        if not tasks: return "You have no pending tasks."
-        return "*Your Tasks:*\n" + "\n".join([f"`{t[0]}`. {t[2]}" for t in tasks])
+    if cmd in ("/todos", "/tasks"):
+        todos = todo_service.find_todos(user_id, status="open")
+        if not todos: return "No open todos."
+        return "*Open todos:*\n" + "\n".join(_todo_text(t) for t in todos)
 
-    if cmd == "/done":
-        if not args: return "Usage: /done <id>"
+    if cmd in ("/done", "/del", "/deltask"):
+        if not args: return f"Usage: {cmd} <id>"
         try:
-            success = task_service.complete_task(user_id, int(args))
-            return "✅ Task marked as completed!" if success else "❌ Task not found."
-        except ValueError: return "Please provide a valid numeric ID."
+            todo_id = int(args.strip().lstrip("#"))
+        except ValueError:
+            return "Please provide a numeric ID."
+        if cmd == "/done":
+            todo = todo_service.complete_todo(user_id, todo_id)
+            return f"✅ Done: {todo['title']}" if todo else "❌ Todo not found."
+        return "🗑️ Todo deleted." if todo_service.delete_todo(user_id, todo_id) else "❌ Todo not found."
 
-    if cmd == "/deltask":
-        if not args: return "Usage: /deltask <id>"
-        try:
-            success = task_service.delete_task(user_id, int(args))
-            return "🗑️ Task deleted." if success else "❌ Task not found."
-        except ValueError: return "Please provide a valid numeric ID."
+    if cmd == "/undo":
+        return todo_service.undo_last(user_id) or "Nothing to undo from the last 10 minutes."
 
     # --- HABIT COMMANDS ---
     if cmd == "/addhabit":
@@ -226,6 +210,47 @@ def process_message(chat_id: int, username: str, message_text: str):
         send_message(chat_id, "Something went wrong on my side. Try again in a moment.")
 
 
+def process_callback(callback: dict):
+    """Handles a tap on a todo button: t:d (done), t:h (+1 hour), t:t (tomorrow)."""
+    callback_id = callback["id"]
+    msg = callback.get("message", {})
+    chat_id = msg.get("chat", {}).get("id")
+    try:
+        kind, action, raw_id = callback.get("data", "").split(":")
+        todo_id = int(raw_id)
+        if kind != "t":
+            raise ValueError
+    except ValueError:
+        answer_callback(callback_id, "Unknown button")
+        return
+    try:
+        user = user_service.get_user_by_telegram_id(chat_id)
+        if not user:
+            answer_callback(callback_id, "Unknown user")
+            return
+        user_id = user[0]
+        if action == "d":
+            todo = todo_service.complete_todo(user_id, todo_id)
+            note = f"Done: {todo['title']}" if todo else "Todo not found"
+        elif action == "h":
+            todo = todo_service.snooze_todo(user_id, todo_id, hours=1)
+            note = f"Moved to {todo_service.due_label(todo)}" if todo else "Todo not found"
+        elif action == "t":
+            todo = todo_service.snooze_todo(user_id, todo_id, days=1)
+            note = f"Moved to {todo_service.due_label(todo)}" if todo else "Todo not found"
+        else:
+            answer_callback(callback_id, "Unknown button")
+            return
+        answer_callback(callback_id, note)
+        # Drop this todo's row so the remaining buttons stay accurate
+        rows = (msg.get("reply_markup") or {}).get("inline_keyboard", [])
+        kept = [r for r in rows if not any(b.get("callback_data", "").endswith(f":{todo_id}") for b in r)]
+        edit_buttons(chat_id, msg["message_id"], {"inline_keyboard": kept} if kept else None)
+    except Exception:
+        logger.exception("Error handling button")
+        answer_callback(callback_id, "Something went wrong")
+
+
 @app.post("/webhook")
 async def telegram_webhook(
     request: Request,
@@ -238,6 +263,15 @@ async def telegram_webhook(
         raise HTTPException(status_code=403, detail="Bad secret token")
 
     data = await request.json()
+
+    callback = data.get("callback_query")
+    if callback:
+        chat_id = callback.get("message", {}).get("chat", {}).get("id")
+        if ALLOWED_CHAT_IDS and chat_id not in ALLOWED_CHAT_IDS:
+            return {"ok": True}
+        background_tasks.add_task(process_callback, callback)
+        return {"ok": True}
+
     message = data.get("message")
     if not message or not message.get("text"):
         return {"ok": True}
@@ -252,28 +286,40 @@ async def telegram_webhook(
     background_tasks.add_task(process_message, chat_id, username, message["text"])
     return {"ok": True}
 
+# --- CRON ---
+@app.api_route("/cron/tick", methods=["GET", "POST"])
+def cron_tick(background_tasks: BackgroundTasks, x_cron_secret: Optional[str] = Header(None)):
+    """Called every 10 minutes by an external cron service. Sends due reminders and scheduled messages."""
+    if not CRON_SECRET:
+        raise HTTPException(status_code=503, detail="Cron disabled: CRON_SECRET not configured")
+    if not x_cron_secret or not secrets.compare_digest(x_cron_secret, CRON_SECRET):
+        raise HTTPException(status_code=401, detail="Invalid cron secret")
+    background_tasks.add_task(scheduler.tick)
+    return {"ok": True}
+
+
 # --- REST API ENDPOINTS ---
-@api.post("/tasks", response_model=int)
-def create_task_endpoint(task: TaskCreate):
-    return task_service.create_task(task.user_id, task.title, task.description, task.due_date)
+@api.post("/todos")
+def create_todo_endpoint(todo: TodoCreate):
+    data = todo.model_dump()
+    return todo_service.to_public(todo_service.add_todo(data.pop("user_id"), **data))
 
-@api.get("/tasks/{user_id}")
-def list_tasks_endpoint(user_id: int, status: Optional[str] = None):
-    return task_service.list_tasks(user_id, status)
+@api.get("/todos/{user_id}")
+def list_todos_endpoint(user_id: int, status: str = "open", window: str = "all"):
+    return [todo_service.to_public(t) for t in todo_service.find_todos(user_id, status=status, window=window)]
 
-@api.put("/tasks/{task_id}/complete")
-def complete_task_endpoint(task_id: int, user_id: int):
-    success = task_service.complete_task(user_id, task_id)
-    if not success:
-        raise HTTPException(status_code=404, detail="Task not found")
-    return {"message": "Task marked as completed"}
+@api.put("/todos/{todo_id}/complete")
+def complete_todo_endpoint(todo_id: int, user_id: int):
+    todo = todo_service.complete_todo(user_id, todo_id)
+    if not todo:
+        raise HTTPException(status_code=404, detail="Todo not found")
+    return todo_service.to_public(todo)
 
-@api.delete("/tasks/{task_id}")
-def delete_task_endpoint(task_id: int, user_id: int):
-    success = task_service.delete_task(user_id, task_id)
-    if not success:
-        raise HTTPException(status_code=404, detail="Task not found")
-    return {"message": "Task deleted successfully"}
+@api.delete("/todos/{todo_id}")
+def delete_todo_endpoint(todo_id: int, user_id: int):
+    if not todo_service.delete_todo(user_id, todo_id):
+        raise HTTPException(status_code=404, detail="Todo not found")
+    return {"message": "Todo deleted"}
 
 @api.post("/habits", response_model=int)
 def create_habit_endpoint(habit: HabitCreate):

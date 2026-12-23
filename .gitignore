@@ -4,3 +4,5 @@ __pycache__/
 *.pyc
 learnings.txt
 *.db
+.DS_Store
+graphify-out/

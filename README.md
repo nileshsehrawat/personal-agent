@@ -3,7 +3,8 @@
 A powerful, AI-integrated personal assistant that lives in your Telegram. Designed to manage your tasks, track your habits, remember important details, and schedule your life—all through a clean, service-oriented architecture.
 
 ## 🚀 Current Features
-- **Task Management**: Create, list, complete, and delete tasks.
+- **Todos**: Capture by chatting ("pay rent Friday"). Areas (Work, Personal, ...) and projects are free text, priority is urgent/high/medium/low, and "today", "this week" and "overdue" are computed from due dates. Completed todos form a done log. "undo" reverts the last change within 10 minutes.
+- **Reminders and scheduled messages**: A reminder 30 minutes before timed todos, a morning brief and a weekly review, all with Done / +1h / Tomorrow buttons. Times and contents are changed by asking in chat.
 - **Habit Tracking**: Track daily/weekly habits with automatic streak calculation.
 - **Event Scheduling**: Manage upcoming events and schedules.
 - **Personal Memory**: A digital "second brain" to store and retrieve important facts.
@@ -63,7 +64,13 @@ If you want to host your own version of this agent, follow these steps:
 3. Set your bot's domain (once deployed) using the Webhook URL:
    `https://api.telegram.org/bot<TOKEN>/setWebhook?url=https://<YOUR_APP_URL>/webhook&secret_token=<TELEGRAM_WEBHOOK_SECRET>`
 
-### 4. Deployment
+### 4. Scheduler (reminders and briefs)
+Render's free tier sleeps after 15 minutes without requests, so an external cron service drives the scheduler:
+1. Set `CRON_SECRET` in Render.
+2. On [cron-job.org](https://cron-job.org), create a job that sends `POST https://<YOUR_APP_URL>/cron/tick` with header `X-Cron-Secret: <CRON_SECRET>`.
+3. Run it every 10 minutes between 08:00 and 23:59 in your timezone. Each call keeps the server awake, and the night hours stay free for other services in the workspace's 750 free instance hours.
+
+### 5. Deployment
 This project is pre-configured for **Render**.
 1. Push your code to GitHub.
 2. Create a "Web Service" on Render.

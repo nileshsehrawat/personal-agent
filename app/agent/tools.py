@@ -1,86 +1,159 @@
 from typing import Optional
 from app.agent.registry import registry
 from app.agent.schemas import (
-    CreateTaskArgs, ListTasksArgs, CompleteTaskArgs, DeleteTaskArgs,
+    AddTodoArgs, FindTodosArgs, UpdateTodoArgs, TodoIdArgs, UndoArgs,
+    AddScheduleArgs, ListSchedulesArgs, UpdateScheduleArgs, ScheduleIdArgs,
     CreateHabitArgs, ListHabitsArgs, LogHabitArgs, GetHabitStreakArgs,
     CreateEventArgs, ListEventsArgs, UpcomingEventsArgs,
     AddMemoryArgs, ListMemoriesArgs, DeleteMemoryArgs
 )
 from app.services import (
-    task_service,
+    todo_service,
+    schedule_service,
     habit_service,
     event_service,
     memory_service
 )
 
-# --- TASK TOOLS ---
+# --- TODO TOOLS ---
 
-@registry.register_tool(
-    name="create_task",
-    description="Create a new task with a title, optional description, and optional due date.",
-    args_schema=CreateTaskArgs,
-    requires_user_id=True
-)
-def create_task_tool(user_id: int, title: str, description: Optional[str] = None, due_date: Optional[str] = None):
-    task_id = task_service.create_task(user_id, title, description, due_date)
-    return {"success": True, "task_id": task_id, "message": f"Task '{title}' created successfully."}
-
-
-@registry.register_tool(
-    name="list_tasks",
-    description="List tasks for the user, optionally filtered by status ('pending' or 'completed').",
-    args_schema=ListTasksArgs,
-    requires_user_id=True
-)
-def list_tasks_tool(user_id: int, task_status: Optional[str] = None):
-    tasks = task_service.list_tasks(user_id, task_status)
-    # database tuple: (id, user_id, title, description, status, due_date, created_at)
-    formatted = []
-    for t in tasks:
-        formatted.append({
-            "id": t[0],
-            "user_id": t[1],
-            "title": t[2],
-            "description": t[3],
-            "status": t[4],
-            "due_date": str(t[5]) if t[5] is not None else None,
-            "created_at": str(t[6]) if t[6] is not None else None
-        })
-    return formatted
-
-
-@registry.register_tool(
-    name="complete_task",
-    description="Mark a task as completed using its task ID.",
-    args_schema=CompleteTaskArgs,
-    requires_user_id=True
-)
-def complete_task_tool(user_id: int, task_id: str):
+def _id(value: str) -> Optional[int]:
     try:
-        id_val = int(task_id)
+        return int(str(value).lstrip("#"))
     except ValueError:
-        return {"success": False, "message": f"Invalid task ID format: '{task_id}'. Must be a number."}
-    success = task_service.complete_task(user_id, id_val)
-    if success:
-        return {"success": True, "message": f"Task {task_id} marked as completed."}
-    return {"success": False, "message": f"Task {task_id} not found."}
+        return None
 
 
 @registry.register_tool(
-    name="delete_task",
-    description="Delete/remove a task using its task ID.",
-    args_schema=DeleteTaskArgs,
-    requires_user_id=True
+    name="add_todo",
+    description="Add a todo whenever the user mentions something they need or want to do.",
+    args_schema=AddTodoArgs,
 )
-def delete_task_tool(user_id: int, task_id: str):
+def add_todo_tool(user_id: int, **args):
+    todo = todo_service.add_todo(user_id, **args)
+    return {"success": True, "todo": todo_service.to_public(todo)}
+
+
+@registry.register_tool(
+    name="find_todos",
+    description=(
+        "Search todos. Use for 'what's pending', 'what's on my plate', 'anything for work this week', "
+        "and for the done log ('what did I finish this week')."
+    ),
+    args_schema=FindTodosArgs,
+)
+def find_todos_tool(user_id: int, status: str = "open", window: str = "all", **filters):
+    rows = todo_service.find_todos(user_id, status=status or "open", window=window or "all", **filters)
+    # Grouped here so replies list each area once, most pressing first within it
+    by_area = {}
+    for r in rows:
+        t = todo_service.to_public(r)
+        by_area.setdefault(t.pop("area"), []).append(
+            {k: v for k, v in t.items() if v is not None and k not in ("due_date", "due_time")}
+        )
+    return {"count": len(rows), "by_area": by_area}
+
+
+@registry.register_tool(
+    name="update_todo",
+    description="Change a todo: reschedule, reprioritise, rename, move area/project, mark as doing, or cancel.",
+    args_schema=UpdateTodoArgs,
+)
+def update_todo_tool(user_id: int, todo_id: str, **changes):
+    tid = _id(todo_id)
+    todo = todo_service.update_todo(user_id, tid, **changes) if tid else None
+    if not todo:
+        return {"success": False, "message": f"Todo {todo_id} not found."}
+    return {"success": True, "todo": todo_service.to_public(todo)}
+
+
+@registry.register_tool(
+    name="complete_todo",
+    description="Mark a todo as done. It moves to the done log.",
+    args_schema=TodoIdArgs,
+)
+def complete_todo_tool(user_id: int, todo_id: str):
+    tid = _id(todo_id)
+    todo = todo_service.complete_todo(user_id, tid) if tid else None
+    if not todo:
+        return {"success": False, "message": f"Todo {todo_id} not found."}
+    return {"success": True, "todo": todo_service.to_public(todo)}
+
+
+@registry.register_tool(
+    name="delete_todo",
+    description="Permanently delete a todo added by mistake. To drop a real todo, use update_todo with status cancelled.",
+    args_schema=TodoIdArgs,
+)
+def delete_todo_tool(user_id: int, todo_id: str):
+    tid = _id(todo_id)
+    if tid and todo_service.delete_todo(user_id, tid):
+        return {"success": True, "message": f"Todo {todo_id} deleted."}
+    return {"success": False, "message": f"Todo {todo_id} not found."}
+
+
+@registry.register_tool(
+    name="undo_last_change",
+    description="Undo the user's last todo change (add, edit, complete, cancel or delete) from the last 10 minutes.",
+    args_schema=UndoArgs,
+)
+def undo_tool(user_id: int):
+    result = todo_service.undo_last(user_id)
+    if not result:
+        return {"success": False, "message": "Nothing to undo from the last 10 minutes."}
+    return {"success": True, "message": result}
+
+
+# --- SCHEDULE TOOLS ---
+
+@registry.register_tool(
+    name="add_schedule",
+    description="Create a recurring message, e.g. a daily reminder or a custom digest at a set time.",
+    args_schema=AddScheduleArgs,
+)
+def add_schedule_tool(user_id: int, **args):
     try:
-        id_val = int(task_id)
-    except ValueError:
-        return {"success": False, "message": f"Invalid task ID format: '{task_id}'. Must be a number."}
-    success = task_service.delete_task(user_id, id_val)
-    if success:
-        return {"success": True, "message": f"Task {task_id} deleted."}
-    return {"success": False, "message": f"Task {task_id} not found."}
+        row = schedule_service.add_schedule(user_id, **{k: v for k, v in args.items() if v is not None})
+    except ValueError as e:
+        return {"success": False, "message": str(e)}
+    return {"success": True, "schedule": schedule_service.to_public(row)}
+
+
+@registry.register_tool(
+    name="list_schedules",
+    description="List scheduled messages, including the morning brief and weekly review.",
+    args_schema=ListSchedulesArgs,
+)
+def list_schedules_tool(user_id: int):
+    return [schedule_service.to_public(s) for s in schedule_service.list_schedules(user_id)]
+
+
+@registry.register_tool(
+    name="update_schedule",
+    description="Change a scheduled message: time, days, what it contains (instruction), buttons, or pause/resume.",
+    args_schema=UpdateScheduleArgs,
+)
+def update_schedule_tool(user_id: int, schedule_id: str, **changes):
+    sid = _id(schedule_id)
+    try:
+        row = schedule_service.update_schedule(user_id, sid, **changes) if sid else None
+    except ValueError as e:
+        return {"success": False, "message": str(e)}
+    if not row:
+        return {"success": False, "message": f"Schedule {schedule_id} not found."}
+    return {"success": True, "schedule": schedule_service.to_public(row)}
+
+
+@registry.register_tool(
+    name="delete_schedule",
+    description="Delete a scheduled message.",
+    args_schema=ScheduleIdArgs,
+)
+def delete_schedule_tool(user_id: int, schedule_id: str):
+    sid = _id(schedule_id)
+    if sid and schedule_service.delete_schedule(user_id, sid):
+        return {"success": True, "message": f"Schedule {schedule_id} deleted."}
+    return {"success": False, "message": f"Schedule {schedule_id} not found."}
 
 
 # --- HABIT TOOLS ---

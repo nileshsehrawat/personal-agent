@@ -23,6 +23,9 @@ ALLOWED_CHAT_IDS = {
 # Key for the REST API and debug endpoints (X-API-Key header). Unset means they are disabled.
 API_KEY = os.getenv("API_KEY")
 
+# Sent by the external cron service in X-Cron-Secret when it calls /cron/tick.
+CRON_SECRET = os.getenv("CRON_SECRET")
+
 TIMEZONE = ZoneInfo(os.getenv("TIMEZONE", "Asia/Kolkata"))
 
 
