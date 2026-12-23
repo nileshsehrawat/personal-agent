@@ -7,7 +7,7 @@ from app.agent.registry import registry
 from app.agent.executor import execute_tool
 from app.agent.prompts import get_system_prompt
 from app.services import (
-    task_service,
+    todo_service,
     event_service,
     memory_service,
     chat_history_service
@@ -15,7 +15,8 @@ from app.services import (
 
 logger = logging.getLogger(__name__)
 
-def run_agent(user_message: str, user_id: int, history: Optional[List[Dict[str, Any]]] = None) -> str:
+def run_agent(user_message: str, user_id: int, history: Optional[List[Dict[str, Any]]] = None,
+              save_user_message: bool = True) -> str:
     """
     Runs the agent loop. Sends user message and history to the LLM with available tools.
     Executes tool calls requested by the LLM and feeds the results back until a final answer is returned.
@@ -44,11 +45,12 @@ def run_agent(user_message: str, user_id: int, history: Optional[List[Dict[str, 
         memories = None
         
     try:
-        tasks = task_service.list_tasks(user_id, status='pending')
+        todos = todo_service.find_todos(user_id, status="open", limit=40)
+        areas = todo_service.known_areas_and_projects(user_id)
     except Exception as e:
-        logger.error(f"Error listing tasks for context: {e}")
-        tasks = None
-        
+        logger.error(f"Error listing todos for context: {e}")
+        todos, areas = None, None
+
     try:
         events = event_service.upcoming_events(user_id, limit=5)
     except Exception as e:
@@ -56,12 +58,7 @@ def run_agent(user_message: str, user_id: int, history: Optional[List[Dict[str, 
         events = None
 
     # 3. Prepare messages with dynamic system prompt
-    system_prompt = get_system_prompt(
-        current_time=None,
-        memories=memories,
-        tasks=tasks,
-        events=events
-    )
+    system_prompt = get_system_prompt(memories=memories, todos=todos, areas=areas, events=events)
     
     messages = [
         {"role": "system", "content": system_prompt}
@@ -77,7 +74,7 @@ def run_agent(user_message: str, user_id: int, history: Optional[List[Dict[str, 
     # 6. Offer every tool; the model decides whether to call any
     tool_args = {"tools": registry.get_tool_specs()}
     
-    max_iterations = 5
+    max_iterations = 8
     iteration = 0
     
     while iteration < max_iterations:
@@ -101,7 +98,8 @@ def run_agent(user_message: str, user_id: int, history: Optional[List[Dict[str, 
                 final_response = assistant_message.content or ""
                 
                 try:
-                    chat_history_service.add_chat_message(user_id, "user", user_message)
+                    if save_user_message:
+                        chat_history_service.add_chat_message(user_id, "user", user_message)
                     chat_history_service.add_chat_message(user_id, "assistant", final_response)
                 except Exception as history_err:
                     logger.error(f"Error saving chat message to history: {history_err}")
@@ -156,5 +154,5 @@ def run_agent(user_message: str, user_id: int, history: Optional[List[Dict[str, 
             logger.exception(f"Exception encountered in agent loop at iteration {iteration}: {e}")
             return f"I encountered an error while processing your request: {str(e)}"
             
-    logger.warning("Reached max iterations limit (5) in run_agent loop.")
+    logger.warning(f"Reached max iterations limit ({max_iterations}) in run_agent loop.")
     return "I apologize, but I reached my reasoning limit while trying to complete your request."

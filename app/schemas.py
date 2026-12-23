@@ -2,20 +2,16 @@ from pydantic import BaseModel
 from typing import Optional, List
 from datetime import datetime
 
-# Task Schemas
-class TaskBase(BaseModel):
+# Todo Schemas
+class TodoCreate(BaseModel):
+    user_id: int
     title: str
-    description: Optional[str] = None
+    area: Optional[str] = None
+    project: Optional[str] = None
+    priority: Optional[str] = None
     due_date: Optional[str] = None
-
-class TaskCreate(TaskBase):
-    user_id: int
-
-class TaskResponse(TaskBase):
-    id: int
-    user_id: int
-    status: str
-    created_at: str
+    due_time: Optional[str] = None
+    notes: Optional[str] = None
 
 # Habit Schemas
 class HabitBase(BaseModel):

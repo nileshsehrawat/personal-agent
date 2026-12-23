@@ -1,69 +1,74 @@
+from datetime import timedelta
+from typing import Any, Dict, List, Optional
+
 from app.config import now_local
-from typing import Optional, List, Any
+from app.services.todo_service import PRIORITY_LABELS, due_label, week_end
+
+
+def _todo_line(t: Dict[str, Any]) -> str:
+    where = t["area"] + (f"/{t['project']}" if t["project"] else "")
+    bits = []
+    if t["priority"] != 3:
+        bits.append(PRIORITY_LABELS[t["priority"]])
+    if t["status"] == "doing":
+        bits.append("in progress")
+    due = due_label(t)
+    if due:
+        bits.append(due)
+    extra = f" ({', '.join(bits)})" if bits else ""
+    return f"- #{t['id']} [{where}] {t['title']}{extra}"
+
 
 def get_system_prompt(
-    current_time: Optional[str] = None,
     memories: Optional[List[Any]] = None,
-    tasks: Optional[List[Any]] = None,
-    events: Optional[List[Any]] = None
+    todos: Optional[List[Dict[str, Any]]] = None,
+    areas: Optional[Dict[str, List[str]]] = None,
+    events: Optional[List[Any]] = None,
 ) -> str:
-    """
-    Generates the system prompt for the AI Agent, including the current timestamp and injected context.
-    
-    Args:
-        current_time: Current timestamp to resolve relative times.
-        memories: Optional list of memory tuples.
-        tasks: Optional list of task tuples.
-        events: Optional list of event tuples.
-    """
-    if not current_time:
-        current_time = now_local().strftime("%Y-%m-%d %H:%M (%A)")
-        
+    """System prompt with the current time, behaviour rules and the user's live context."""
+    now = now_local()
+    today = now.date()
     prompt = (
-        f"You are the user's personal assistant, chatting over Telegram. The current date and time is {current_time}.\n\n"
+        f"You are the user's personal assistant, chatting over Telegram.\n"
+        f"Now: {now.strftime('%A %Y-%m-%d %H:%M')} (user's local time). "
+        f"Tomorrow is {(today + timedelta(days=1)).isoformat()}. This week ends Sunday {week_end(today).isoformat()}.\n\n"
         "How to act:\n"
-        "- Small talk, questions and advice: reply in text. Do not call tools.\n"
-        "- When the user states something to do, schedule, track or remember, call the matching tool without asking "
-        "for a command. Example: 'need to call mom tomorrow' means create_task with due_date set to tomorrow.\n"
-        "- Resolve relative dates ('tomorrow', 'next Monday 5pm') against the current time above. "
-        "Use the format YYYY-MM-DD HH:MM:SS.\n"
-        "- Use the IDs in the context below to complete, log or delete existing items. "
-        "If more than one item could match, ask which one.\n"
-        "- Before deleting anything, confirm with the user unless they named the exact item.\n"
-        "- After a tool runs, confirm what changed in one short sentence. Never claim an action you did not perform.\n"
-        "- Keep replies short. Telegram Markdown is allowed: *bold*, _italic_, `code`."
+        "- Small talk, questions and advice: reply in text without tools.\n"
+        "- Anything the user needs or wants to do becomes a todo via add_todo, without asking for a command. "
+        "Infer the area from context (default Personal) and only set priority, date or time when the user implies them. "
+        "'this week' means due this Sunday; 'today' means due today.\n"
+        "- 'what's pending', 'what's on my plate', 'what's due' and similar: call find_todos and summarise. "
+        "Group by area, overdue first, show #ID, title, priority if not medium, and the due text. Skip empty sections.\n"
+        "- 'done with X', 'finished X', 'got the X': match X against the open todos below and call complete_todo. "
+        "If several todos could match, list them with IDs and ask which. If none match, say so.\n"
+        "- 'undo' or 'that was wrong': call undo_last_change.\n"
+        "- Requests to change when or what the bot sends on its own (morning brief, weekly review, reminders) "
+        "go through list_schedules, then add_schedule or update_schedule. Times are 24-hour local time.\n"
+        "- Before deleting anything, confirm unless the user named the exact item.\n"
+        "- After tool calls, confirm what changed in one short line. Never claim an action you did not perform.\n"
+        "- Keep replies short. Telegram Markdown only: *bold*, _italic_, `code`. No tables, no headings. "
+        "Show dates as the due text ('tomorrow 19:00', 'Fri'), not YYYY-MM-DD. "
+        "Do not end with offers or questions like 'Anything else?'."
     )
-    
-    context_blocks = []
-    
-    if memories:
-        mem_lines = []
-        for m in memories:
-            # memory tuple format: (id, user_id, content, importance, created_at)
-            mem_lines.append(f"- [Memory ID: {m[0]}] {m[2]}")
-        context_blocks.append("### USER PROFILE & MEMORIES\n" + "\n".join(mem_lines))
-        
-    if tasks:
-        task_lines = []
-        for t in tasks:
-            # task tuple format: (id, user_id, title, description, status, due_date, created_at)
-            due = f" (Due: {t[5]})" if t[5] else ""
-            task_lines.append(f"- [Task ID: {t[0]}] {t[2]}{due}")
-        context_blocks.append("### PENDING TASKS\n" + "\n".join(task_lines))
-        
-    if events:
-        event_lines = []
-        for e in events:
-            # event tuple format: (id, user_id, title, start_time, end_time, location, created_at)
-            loc = f" at {e[5]}" if e[5] else ""
-            event_lines.append(f"- [Event ID: {e[0]}] {e[2]} @ {e[3]}{loc}")
-        context_blocks.append("### UPCOMING EVENTS\n" + "\n".join(event_lines))
-        
-    if context_blocks:
-        prompt += (
-            "\n\nUse the following user context to answer questions directly when possible. "
-            "When the user asks you to modify, complete, or delete an existing task, event, or memory, "
-            "refer to the IDs below:\n\n" + "\n\n".join(context_blocks)
+
+    blocks = []
+    if todos:
+        lines = [_todo_line(t) for t in todos]
+        blocks.append("### OPEN TODOS (most pressing first)\n" + "\n".join(lines))
+    if areas and (areas.get("areas") or areas.get("projects")):
+        blocks.append(
+            "### EXISTING AREAS AND PROJECTS (reuse these names)\n"
+            f"Areas: {', '.join(areas.get('areas') or []) or 'none yet'}\n"
+            f"Projects: {', '.join(areas.get('projects') or []) or 'none yet'}"
         )
-        
+    if memories:
+        # memory tuple format: (id, user_id, content, importance, created_at)
+        blocks.append("### MEMORIES ABOUT THE USER\n" + "\n".join(f"- [Memory ID: {m[0]}] {m[2]}" for m in memories))
+    if events:
+        # event tuple format: (id, user_id, title, start_time, end_time, location, created_at)
+        blocks.append("### UPCOMING EVENTS\n" + "\n".join(
+            f"- [Event ID: {e[0]}] {e[2]} @ {e[3]}" + (f" at {e[5]}" if e[5] else "") for e in events))
+
+    if blocks:
+        prompt += "\n\nUser context. Use these IDs when changing existing items:\n\n" + "\n\n".join(blocks)
     return prompt
