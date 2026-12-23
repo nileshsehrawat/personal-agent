@@ -20,10 +20,10 @@ def list_memories(user_id):
     conn.close()
     return memories
 
-def delete_memory(memory_id):
+def delete_memory(user_id, memory_id):
     conn = get_connection()
     cursor = conn.cursor()
-    cursor.execute("DELETE FROM memories WHERE id = %s", (memory_id,))
+    cursor.execute("DELETE FROM memories WHERE id = %s AND user_id = %s", (memory_id, user_id))
     conn.commit()
     count = cursor.rowcount
     conn.close()

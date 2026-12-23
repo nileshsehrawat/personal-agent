@@ -1,6 +1,7 @@
 import json
 import logging
 from typing import List, Dict, Any, Optional
+from app.config import LLM_MODEL
 from app.llm_service import client
 from app.agent.registry import registry
 from app.agent.executor import execute_tool
@@ -13,46 +14,6 @@ from app.services import (
 )
 
 logger = logging.getLogger(__name__)
-
-def get_relevant_tools(user_message: str) -> List[Dict[str, Any]]:
-    """
-    Selects a subset of tools relevant to the user query.
-    This prevents Groq tool use compiler limitations when handling too many tools.
-    """
-    msg_lower = user_message.lower()
-    
-    task_tools = ['create_task', 'list_tasks', 'complete_task', 'delete_task']
-    habit_tools = ['create_habit', 'list_habits', 'log_habit', 'get_habit_streak']
-    event_tools = ['create_event', 'list_events', 'upcoming_events']
-    memory_tools = ['add_memory', 'list_memories', 'delete_memory']
-    
-    selected_names = set()
-    
-    is_task = any(kw in msg_lower for kw in ["task", "todo", "buy", "clean", "job", "work", "complete", "done", "finish", "pending", "remind"])
-    is_habit = any(kw in msg_lower for kw in ["habit", "streak", "track", "log", "daily", "routine"])
-    is_event = any(kw in msg_lower for kw in ["event", "meet", "appointment", "schedule", "calendar", "tomorrow", "today", "upcoming", "date", "time", "plan"])
-    is_memory = any(kw in msg_lower for kw in ["memory", "remember", "forget", "recall", "fact", "tell you", "told you", "know about"])
-    
-    if is_task:
-        selected_names.update(task_tools)
-    if is_habit:
-        selected_names.update(habit_tools)
-    if is_event:
-        selected_names.update(event_tools)
-    if is_memory:
-        selected_names.update(memory_tools)
-        
-    # Broad or general requests include lists across categories
-    if not selected_names or any(kw in msg_lower for kw in ["today", "overview", "summary", "schedule", "do", "plan", "hello", "hi"]):
-        selected_names.update(['list_tasks', 'list_habits', 'upcoming_events', 'list_memories'])
-        if any(kw in msg_lower for kw in ["add", "create", "new"]):
-            selected_names.update(['create_task', 'create_event', 'create_habit', 'add_memory'])
-            
-    if not selected_names:
-        selected_names.update(['list_tasks', 'list_memories'])
-
-    all_specs = registry.get_tool_specs()
-    return [spec for spec in all_specs if spec['function']['name'] in selected_names]
 
 def run_agent(user_message: str, user_id: int, history: Optional[List[Dict[str, Any]]] = None) -> str:
     """
@@ -113,9 +74,8 @@ def run_agent(user_message: str, user_id: int, history: Optional[List[Dict[str, 
     # 5. Add current user message
     messages.append({"role": "user", "content": user_message})
     
-    # 6. Get available tools dynamically
-    tools = get_relevant_tools(user_message)
-    tool_args = {"tools": tools} if tools else {}
+    # 6. Offer every tool; the model decides whether to call any
+    tool_args = {"tools": registry.get_tool_specs()}
     
     max_iterations = 5
     iteration = 0
@@ -125,9 +85,8 @@ def run_agent(user_message: str, user_id: int, history: Optional[List[Dict[str, 
         try:
             logger.info(f"Agent loop iteration {iteration} for user {user_id}")
             
-            # Send message to Groq (Llama 3.3 70B)
             completion = client.chat.completions.create(
-                model="llama-3.3-70b-versatile",
+                model=LLM_MODEL,
                 messages=messages,
                 temperature=0.0,
                 **tool_args

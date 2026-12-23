@@ -1,5 +1,5 @@
 from app.db_service import get_connection
-from datetime import datetime
+from app.config import now_local
 
 def create_event(user_id, title, start_time, end_time=None, location=None):
     conn = get_connection()
@@ -24,7 +24,7 @@ def list_events(user_id):
 def upcoming_events(user_id, limit=5):
     conn = get_connection()
     cursor = conn.cursor()
-    now = datetime.now()
+    now = now_local()
     cursor.execute(
         "SELECT * FROM events WHERE user_id = %s AND start_time >= %s ORDER BY start_time ASC LIMIT %s", 
         (user_id, now, limit)

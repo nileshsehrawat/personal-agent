@@ -1,4 +1,4 @@
-from datetime import datetime
+from app.config import now_local
 from typing import Optional, List, Any
 
 def get_system_prompt(
@@ -17,9 +17,22 @@ def get_system_prompt(
         events: Optional list of event tuples.
     """
     if not current_time:
-        current_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        current_time = now_local().strftime("%Y-%m-%d %H:%M (%A)")
         
-    prompt = f"You are a helpful and smart Personal Assistant AI Agent. The current date and time is: {current_time}."
+    prompt = (
+        f"You are the user's personal assistant, chatting over Telegram. The current date and time is {current_time}.\n\n"
+        "How to act:\n"
+        "- Small talk, questions and advice: reply in text. Do not call tools.\n"
+        "- When the user states something to do, schedule, track or remember, call the matching tool without asking "
+        "for a command. Example: 'need to call mom tomorrow' means create_task with due_date set to tomorrow.\n"
+        "- Resolve relative dates ('tomorrow', 'next Monday 5pm') against the current time above. "
+        "Use the format YYYY-MM-DD HH:MM:SS.\n"
+        "- Use the IDs in the context below to complete, log or delete existing items. "
+        "If more than one item could match, ask which one.\n"
+        "- Before deleting anything, confirm with the user unless they named the exact item.\n"
+        "- After a tool runs, confirm what changed in one short sentence. Never claim an action you did not perform.\n"
+        "- Keep replies short. Telegram Markdown is allowed: *bold*, _italic_, `code`."
+    )
     
     context_blocks = []
     
