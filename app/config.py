@@ -11,6 +11,10 @@ DATABASE_URL = os.getenv("DATABASE_URL")
 
 # Model used by the agent loop and ask_llm. Change here to switch models.
 LLM_MODEL = os.getenv("LLM_MODEL", "openai/gpt-oss-120b")
+# Used in order when a model hits its rate limit. Comma-separated; each model has its own Groq quota.
+LLM_FALLBACK_MODELS = [
+    m.strip() for m in os.getenv("LLM_FALLBACK_MODELS", "qwen/qwen3.8-27b,openai/gpt-oss-20b").split(",") if m.strip()
+]
 
 # Telegram sends this in X-Telegram-Bot-Api-Secret-Token. Set it with setWebhook's secret_token.
 TELEGRAM_WEBHOOK_SECRET = os.getenv("TELEGRAM_WEBHOOK_SECRET")

@@ -174,3 +174,18 @@ def claim_due_schedules() -> List[Dict[str, Any]]:
     conn.commit()
     conn.close()
     return due
+
+
+def next_schedule_at() -> Optional[datetime]:
+    """The next schedule still to run today, if any."""
+    now = now_local()
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute(
+        """SELECT time_of_day, days FROM schedules
+           WHERE enabled AND time_of_day > %s AND (last_run_on IS NULL OR last_run_on < %s)""",
+        (now.time(), now.date()),
+    )
+    times = [t for t, days in cursor.fetchall() if runs_on(days, now.date())]
+    conn.close()
+    return datetime.combine(now.date(), min(times)) if times else None

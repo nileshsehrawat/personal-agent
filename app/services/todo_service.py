@@ -15,7 +15,9 @@ from app.db_service import get_connection
 PRIORITY_LABELS = {1: "urgent", 2: "high", 3: "medium", 4: "low"}
 PRIORITY_VALUES = {v: k for k, v in PRIORITY_LABELS.items()}
 OPEN_STATUSES = ("todo", "doing")
-EDITABLE_FIELDS = {"title", "notes", "area", "project", "priority", "status", "due_date", "due_time"}
+EDITABLE_FIELDS = {"title", "notes", "area", "project", "priority", "status", "due_date", "due_time",
+                   "kind", "tags", "remind_before"}
+DEFAULT_LEAD = 30  # minutes
 UNDO_WINDOW = timedelta(minutes=10)
 
 
@@ -50,6 +52,19 @@ def _parse_time(value) -> Optional[time]:
     return datetime.strptime(str(value)[:5], "%H:%M").time()
 
 
+def _clean_tags(tags) -> List[str]:
+    """Lowercase, no '#', no duplicates."""
+    return list(dict.fromkeys(t.strip().lstrip("#").lower() for t in tags or [] if t and t.strip(" #")))
+
+
+def _lead(d: Optional[date], t: Optional[time], minutes: Optional[int], now: datetime) -> int:
+    """Minutes before the due time to remind. If that moment has already passed, remind at the due time."""
+    lead = DEFAULT_LEAD if minutes is None else max(0, int(minutes))
+    if d and t and datetime.combine(d, t) - timedelta(minutes=lead) <= now:
+        return 0
+    return lead
+
+
 def week_end(today: date) -> date:
     """Sunday of the current week."""
     return today + timedelta(days=6 - today.weekday())
@@ -58,7 +73,7 @@ def week_end(today: date) -> date:
 def due_label(todo: Dict[str, Any], now: Optional[datetime] = None) -> Optional[str]:
     """Human due text relative to now: 'overdue 2d', 'today 17:00', 'tomorrow', 'Fri 26 Dec'."""
     d = todo.get("due_date")
-    if not d:
+    if not d or todo.get("status") in ("done", "cancelled"):
         return None
     now = now or now_local()
     today = now.date()
@@ -82,7 +97,9 @@ def to_public(todo: Dict[str, Any]) -> Dict[str, Any]:
     return {
         "id": todo["id"],
         "title": todo["title"],
+        "kind": todo["kind"],
         "area": todo["area"],
+        "tags": todo["tags"] or None,
         "project": todo["project"],
         "priority": PRIORITY_LABELS[todo["priority"]],
         "status": todo["status"],
@@ -151,8 +168,10 @@ def known_areas_and_projects(user_id: int) -> Dict[str, List[str]]:
         (user_id,),
     )
     projects = [r[0] for r in cursor.fetchall()]
+    cursor.execute("SELECT DISTINCT unnest(tags) FROM todos WHERE user_id = %s ORDER BY 1", (user_id,))
+    tags = [r[0] for r in cursor.fetchall()]
     conn.close()
-    return {"areas": areas, "projects": projects}
+    return {"areas": areas, "projects": projects, "tags": tags}
 
 
 def get_todo(user_id: int, todo_id: int) -> Optional[Dict[str, Any]]:
@@ -171,6 +190,8 @@ def find_todos(
     project: Optional[str] = None,
     priority: Optional[str] = None,
     text: Optional[str] = None,
+    kind: Optional[str] = None,
+    tag: Optional[str] = None,
     limit: int = 50,
 ) -> List[Dict[str, Any]]:
     """
@@ -186,6 +207,9 @@ def find_todos(
 
     if status == "open":
         where.append("status IN ('todo', 'doing')")
+        # An event that has happened is over, not overdue
+        where.append("NOT (kind = 'event' AND due_date IS NOT NULL AND due_date + COALESCE(due_time, '23:59') < %s)")
+        params.append(now)
     elif status in ("done", "cancelled"):
         where.append("status = %s")
         params.append(status)
@@ -221,6 +245,12 @@ def find_todos(
     if project:
         where.append("lower(project) = lower(%s)")
         params.append(project.strip())
+    if kind:
+        where.append("kind = %s")
+        params.append(kind)
+    if tag:
+        where.append("%s = ANY(tags)")
+        params.append(tag.strip().lstrip("#").lower())
     p = parse_priority(priority)
     if p:
         where.append("priority = %s")
@@ -245,7 +275,7 @@ def find_todos(
 
 def actionable_todos(user_id: int, limit: int = 8) -> List[Dict[str, Any]]:
     """Overdue, due today, or urgent: the todos that get buttons in briefs."""
-    return find_todos(user_id, status="open", window="today", limit=limit)
+    return find_todos(user_id, status="open", window="today", kind="task", limit=limit)
 
 
 # --- changes -----------------------------------------------------------------
@@ -259,6 +289,9 @@ def add_todo(
     due_date: Optional[str] = None,
     due_time: Optional[str] = None,
     notes: Optional[str] = None,
+    kind: Optional[str] = None,
+    tags: Optional[List[str]] = None,
+    remind_before: Optional[int] = None,
 ) -> Dict[str, Any]:
     now = now_local()
     conn = get_connection()
@@ -268,10 +301,22 @@ def add_todo(
     d, t = _parse_date(due_date), _parse_time(due_time)
     if t and not d:
         d = now.date() if datetime.combine(now.date(), t) > now else now.date() + timedelta(days=1)
+    # A model can repeat a call it already made; the same open item is returned instead of added twice
     cursor.execute(
-        """INSERT INTO todos (user_id, title, notes, area, project, priority, due_date, due_time, created_at, updated_at)
-           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING *""",
-        (user_id, title.strip(), notes, area, project, parse_priority(priority) or 3, d, t, now, now),
+        """SELECT * FROM todos WHERE user_id = %s AND lower(title) = lower(%s) AND status IN ('todo', 'doing')
+           AND due_date IS NOT DISTINCT FROM %s AND due_time IS NOT DISTINCT FROM %s LIMIT 1""",
+        (user_id, title.strip(), d, t),
+    )
+    existing = cursor.fetchone()
+    if existing:
+        conn.close()
+        return existing
+    cursor.execute(
+        """INSERT INTO todos (user_id, title, notes, area, project, priority, due_date, due_time, kind, tags,
+                              remind_before, created_at, updated_at)
+           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING *""",
+        (user_id, title.strip(), notes, area, project, parse_priority(priority) or 3, d, t, kind or "task",
+         _clean_tags(tags), _lead(d, t, remind_before, now), now, now),
     )
     row = cursor.fetchone()
     _log(cursor, user_id, row["id"], "create", None)
@@ -282,6 +327,7 @@ def add_todo(
 
 def update_todo(user_id: int, todo_id: int, **changes) -> Optional[Dict[str, Any]]:
     """Applies the given fields. Pass "" to clear an optional field. Returns the new row or None."""
+    extra_note = changes.pop("append_note", None)
     changes = {k: v for k, v in changes.items() if k in EDITABLE_FIELDS and v is not None}
     conn = get_connection()
     cursor = conn.cursor(cursor_factory=RealDictCursor)
@@ -309,12 +355,24 @@ def update_todo(user_id: int, todo_id: int, **changes) -> Optional[Dict[str, Any
                 continue
             values[k] = v
             values["completed_at"] = now if v in ("done", "cancelled") else None
+        elif k == "tags":
+            values[k] = _clean_tags(v)
+        elif k == "notes":
+            values[k] = v or None
+        elif k == "remind_before":
+            continue  # handled below, it depends on the final due time
         else:
-            values[k] = v or None if k == "notes" else v
+            values[k] = v
+    if extra_note:
+        current = values.get("notes", before["notes"])
+        values["notes"] = f"{current}\n{extra_note}" if current else extra_note
     if "due_time" in values and values["due_time"] and not (values.get("due_date") or before["due_date"]):
         values["due_date"] = now.date()
-    if "due_date" in values or "due_time" in values:
+    if "due_date" in values or "due_time" in values or "remind_before" in changes:
         values["reminded_at"] = None  # rescheduled: remind again
+        values["remind_before"] = _lead(
+            values.get("due_date", before["due_date"]), values.get("due_time", before["due_time"]),
+            changes.get("remind_before", before["remind_before"]), now)
     if not values:
         conn.close()
         return before
@@ -347,7 +405,8 @@ def snooze_todo(user_id: int, todo_id: int, hours: int = 0, days: int = 0) -> Op
         return update_todo(user_id, todo_id, due_date=base + timedelta(days=days))
     base = datetime.combine(todo["due_date"], todo["due_time"]) if todo["due_date"] and todo["due_time"] else now
     new = max(base, now) + timedelta(hours=hours)
-    return update_todo(user_id, todo_id, due_date=new.date(), due_time=new.time().replace(second=0, microsecond=0))
+    return update_todo(user_id, todo_id, due_date=new.date(), due_time=new.time().replace(second=0, microsecond=0),
+                       remind_before=0)
 
 
 def delete_todo(user_id: int, todo_id: int) -> bool:
@@ -405,20 +464,33 @@ def undo_last(user_id: int) -> Optional[str]:
     return result
 
 
-def due_for_reminder(lead_minutes: int = 30) -> List[Dict[str, Any]]:
-    """Open timed todos starting within lead_minutes that have not been reminded, with the user's chat ID."""
+_REMINDABLE = """t.status IN ('todo', 'doing') AND t.due_date IS NOT NULL AND t.due_time IS NOT NULL
+             AND t.reminded_at IS NULL"""
+_REMIND_AT = "(t.due_date + t.due_time - t.remind_before * interval '1 minute')"
+
+
+def due_for_reminder() -> List[Dict[str, Any]]:
+    """Open timed todos whose reminder time has come, with the user's chat ID. Skips ones over 6 hours old."""
     now = now_local()
     conn = get_connection()
     cursor = conn.cursor(cursor_factory=RealDictCursor)
     cursor.execute(
-        """SELECT t.*, u.telegram_id FROM todos t JOIN users u ON u.id = t.user_id
-           WHERE t.status IN ('todo', 'doing') AND t.due_time IS NOT NULL AND t.reminded_at IS NULL
-             AND (t.due_date + t.due_time) <= %s AND (t.due_date + t.due_time) >= %s""",
-        (now + timedelta(minutes=lead_minutes), now - timedelta(hours=6)),
+        f"""SELECT t.*, u.telegram_id FROM todos t JOIN users u ON u.id = t.user_id
+           WHERE {_REMINDABLE} AND {_REMIND_AT} <= %s AND t.due_date + t.due_time >= %s""",
+        (now, now - timedelta(hours=6)),
     )
     rows = cursor.fetchall()
     conn.close()
     return rows
+
+
+def next_reminder_at() -> Optional[datetime]:
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute(f"SELECT min({_REMIND_AT}) FROM todos t WHERE {_REMINDABLE} AND {_REMIND_AT} > %s", (now_local(),))
+    value = cursor.fetchone()[0]
+    conn.close()
+    return value
 
 
 def claim_reminder(todo_id: int) -> bool:

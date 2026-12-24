@@ -15,14 +15,12 @@ from app.services import (
     user_service,
     todo_service,
     habit_service,
-    event_service,
     memory_service,
     chat_history_service
 )
 from app.schemas import (
     TodoCreate,
     HabitCreate, HabitResponse,
-    EventCreate, EventResponse,
     MemoryCreate, MemoryResponse
 )
 
@@ -85,7 +83,7 @@ def handle_command(command_text: str, user_id: int, username: str):
             "🪵 /log <id> - Mark as done today\n\n"
             "*Events*\n"
             "📅 /events - List upcoming\n"
-            "➕ /addevent <title> | <time>\n\n"
+            "\n"
             "*Memories*\n"
             "💡 /memories - List saved\n"
             "➕ /addmemory <text>\n"
@@ -93,14 +91,14 @@ def handle_command(command_text: str, user_id: int, username: str):
         )
 
     if cmd == "/today":
-        todos = todo_service.find_todos(user_id, status="open", window="today")
-        events = event_service.upcoming_events(user_id, limit=3)
+        todos = todo_service.find_todos(user_id, status="open", window="today", kind="task")
+        events = todo_service.find_todos(user_id, status="open", kind="event", limit=3)
         habits = habit_service.list_habits(user_id)
 
         summary = f"Good day, {username}!\n\n📝 *Todos for today*\n"
         summary += "\n".join(_todo_text(t) for t in todos) if todos else "Nothing due today."
         summary += "\n\n📅 *Upcoming events*\n"
-        summary += "\n".join(f"• {e[2]} ({e[3]})" for e in events) if events else "No upcoming events."
+        summary += "\n".join(_todo_text(e) for e in events) if events else "No upcoming events."
         summary += "\n\n🔥 *Habit streaks*\n"
         summary += "\n".join(f"[{h[0]}] {h[2]}: {habit_service.get_streak(h[0])} days" for h in habits) if habits else "No habits tracked."
         return summary
@@ -109,7 +107,7 @@ def handle_command(command_text: str, user_id: int, username: str):
     if cmd in ("/add", "/addtask"):
         if not args: return "Usage: /add <title>"
         todo = todo_service.add_todo(user_id, args)
-        return f"✅ Added #{todo['id']}: {todo['title']}"
+        return f"Added #{todo['id']}: {todo['title']}"
 
     if cmd in ("/todos", "/tasks"):
         todos = todo_service.find_todos(user_id, status="open")
@@ -124,7 +122,7 @@ def handle_command(command_text: str, user_id: int, username: str):
             return "Please provide a numeric ID."
         if cmd == "/done":
             todo = todo_service.complete_todo(user_id, todo_id)
-            return f"✅ Done: {todo['title']}" if todo else "❌ Todo not found."
+            return f"Done: {todo['title']}" if todo else "Todo not found."
         return "🗑️ Todo deleted." if todo_service.delete_todo(user_id, todo_id) else "❌ Todo not found."
 
     if cmd == "/undo":
@@ -153,18 +151,10 @@ def handle_command(command_text: str, user_id: int, username: str):
         except ValueError: return "Please provide a valid numeric ID."
 
     # --- EVENT COMMANDS ---
-    if cmd == "/addevent":
-        if "|" not in args: return "Usage: /addevent Title | Time (e.g. Gym | 18:00)"
-        try:
-            title, time = [i.strip() for i in args.split("|")]
-            event_id = event_service.create_event(user_id, title, time)
-            return f"📅 Event added! (ID: {event_id})"
-        except: return "Error adding event. Use format: Title | Time"
-
     if cmd == "/events":
-        events = event_service.list_events(user_id)
-        if not events: return "No events scheduled."
-        return "*Upcoming Events:*\n" + "\n".join([f"• {e[2]} @ {e[3]}" for e in events])
+        events = todo_service.find_todos(user_id, status="open", kind="event")
+        if not events: return "No upcoming events."
+        return "*Upcoming events:*\n" + "\n".join(_todo_text(e) for e in events)
 
     # --- MEMORY COMMANDS ---
     if cmd == "/addmemory":
@@ -205,6 +195,7 @@ def process_message(chat_id: int, username: str, message_text: str):
         # Everything else goes to the agent, which decides whether to chat or call tools
         send_typing(chat_id)
         send_message(chat_id, run_agent(message_text, user_id))
+        scheduler.arm()  # the message may have added a reminder due soon
     except Exception:
         logger.exception("Error processing Telegram message")
         send_message(chat_id, "Something went wrong on my side. Try again in a moment.")
@@ -246,6 +237,7 @@ def process_callback(callback: dict):
         rows = (msg.get("reply_markup") or {}).get("inline_keyboard", [])
         kept = [r for r in rows if not any(b.get("callback_data", "").endswith(f":{todo_id}") for b in r)]
         edit_buttons(chat_id, msg["message_id"], {"inline_keyboard": kept} if kept else None)
+        scheduler.arm()
     except Exception:
         logger.exception("Error handling button")
         answer_callback(callback_id, "Something went wrong")
@@ -346,18 +338,6 @@ def log_habit_endpoint(habit_id: int, user_id: int):
 def get_habit_streak_endpoint(habit_id: int):
     streak = habit_service.get_streak(habit_id)
     return {"habit_id": habit_id, "streak": streak}
-
-@api.post("/events", response_model=int)
-def create_event_endpoint(event: EventCreate):
-    return event_service.create_event(event.user_id, event.title, event.start_time, event.end_time, event.location)
-
-@api.get("/events/{user_id}")
-def list_events_endpoint(user_id: int):
-    return event_service.list_events(user_id)
-
-@api.get("/events/{user_id}/upcoming")
-def upcoming_events_endpoint(user_id: int, limit: int = 5):
-    return event_service.upcoming_events(user_id, limit)
 
 @api.post("/memories", response_model=int)
 def create_memory_endpoint(memory: MemoryCreate):
