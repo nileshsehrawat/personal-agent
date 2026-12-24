@@ -33,6 +33,10 @@ API_KEY = os.getenv("API_KEY")
 # Sent by the external cron service in X-Cron-Secret when it calls /cron/tick.
 CRON_SECRET = os.getenv("CRON_SECRET")
 
+# Render sets this. Used to keep the free server awake from ACTIVE_FROM_HOUR until midnight, local time.
+PUBLIC_URL = os.getenv("RENDER_EXTERNAL_URL", "")
+ACTIVE_FROM_HOUR = int(os.getenv("ACTIVE_FROM_HOUR", "8"))
+
 TIMEZONE = ZoneInfo(os.getenv("TIMEZONE", "Asia/Kolkata"))
 
 

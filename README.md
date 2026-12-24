@@ -65,7 +65,7 @@ If you want to host your own version of this agent, follow these steps:
    `https://api.telegram.org/bot<TOKEN>/setWebhook?url=https://<YOUR_APP_URL>/webhook&secret_token=<TELEGRAM_WEBHOOK_SECRET>`
 
 ### 4. Scheduler (reminders and briefs)
-Render's free tier sleeps after 15 minutes without requests, so an external cron service drives the scheduler:
+Render's free tier sleeps after 15 minutes without requests. Once awake, the server requests its own address every 10 minutes until midnight and checks reminders itself (`app/keepalive.py`). It still needs something outside to wake it in the morning: `.github/workflows/wake.yml` does that, and a cron service is the second route. `GET /` shows when the server started and when the cron last got through.
 1. Set `CRON_SECRET` in Render.
 2. On [cron-job.org](https://cron-job.org), create a job that sends `POST https://<YOUR_APP_URL>/cron/tick` with header `X-Cron-Secret: <CRON_SECRET>`.
 3. Run it every 10 minutes between 08:00 and 23:59 in your timezone. Each call keeps the server awake, and the night hours stay free for other services in the workspace's 750 free instance hours.
