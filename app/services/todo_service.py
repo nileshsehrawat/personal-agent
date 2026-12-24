@@ -198,6 +198,18 @@ def get_todo(user_id: int, todo_id: int) -> Optional[Dict[str, Any]]:
     return row
 
 
+def get_todos(user_id: int, ids: List[int]) -> List[Dict[str, Any]]:
+    """These todos in the order given. Missing ones are left out."""
+    if not ids:
+        return []
+    conn = get_connection()
+    cursor = conn.cursor(cursor_factory=RealDictCursor)
+    cursor.execute("SELECT * FROM todos WHERE user_id = %s AND id = ANY(%s)", (user_id, list(ids)))
+    found = {r["id"]: r for r in cursor.fetchall()}
+    conn.close()
+    return [found[i] for i in dict.fromkeys(ids) if i in found]
+
+
 def find_todos(
     user_id: int,
     status: str = "open",
