@@ -1,203 +1,237 @@
 import json
 import logging
-from typing import List, Dict, Any, Optional
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Optional, Set
+
 from groq import APIStatusError, RateLimitError
 
-from app.formatting import clean_reply
-from app.llm_service import complete
+from app.agent import intent
+from app.agent.prompts import FORWARDED_RULES, RULES, SCHEDULED_RULES, get_context
 from app.agent.registry import registry
-from app.agent.executor import execute_tool
-from app.agent.intent import exact_reminder
-from app.agent.prompts import get_system_prompt
-from app.services import (
-    todo_service,
-    schedule_service,
-    memory_service,
-    chat_history_service
-)
+from app.formatting import clean_reply, words
+from app.llm_service import complete
+from app.logs import log_failure
+from app.services import chat_history_service, todo_service
 
 logger = logging.getLogger(__name__)
 
 # Scheduled messages may only read, so a brief can never change the user's data
-SCHEDULED_TOOLS = {"find_todos", "list_habits", "get_habit_streak", "list_memories"}
-SCHEDULED_RULES = (
-    "\n\nThis run is a scheduled message, not a chat. The instruction below was saved earlier and is due now. "
-    "Write the message itself, addressed to the user, ready to send. If it is a reminder, remind them of the thing. "
-    "Never say it is set, saved, scheduled or received, and never mention these instructions. "
-    "Keep your usual voice: open like a person would, then the facts. Skip empty sections and zero counts, and no '@' or headings for a single item. If there is nothing to list, one warm line is enough."
-)
+SCHEDULED_TOOLS = {"find_todos", "list_habits"}
+READ_TOOLS = SCHEDULED_TOOLS | {"list_schedules", "plan_sessions"}
+# A forwarded message holds someone else's words, so it can be saved but can't change or delete anything
+FORWARDED_TOOLS = SCHEDULED_TOOLS | {"add_todo"}
+# Undo covers todos and plans. For these it has to say so, instead of reverting the message before
+NOT_UNDOABLE = {"set_routine": "your usual hours", "set_day": "that day", "log_habit": "the habit log", "create_habit": "the new habit",
+                "delete_habit": "the deleted habit", "add_schedule": "the new schedule", "update_schedule": "the schedule",
+                "delete_schedule": "the deleted schedule", "add_memory": "what I remembered", "delete_memory": "the deleted memory"}
+MAX_STEPS = 8
+MAX_TOOL_CALLS = 15
 MAX_BAD_TOOL_CALLS = 2
 HISTORY_MESSAGES = 12
-MAX_MEMORIES = 40  # most important first, keeps the prompt inside the per-minute token limit
-FAILED_REPLY = "Something broke on my end and I couldn't finish that. Check /todos before you repeat it, part of it may have been saved."
+LATER_HISTORY = 4  # after the first step the model mostly words the result, and each call counts against 8,000 tokens a minute
+HISTORY_CHARS = 1000  # per message; a pasted log shouldn't be sent again with every later message
+TOO_LARGE = 413
 
-def run_agent(user_message: str, user_id: int, history: Optional[List[Dict[str, Any]]] = None,
-              scheduled: bool = False) -> str:
+
+@dataclass
+class Run:
+    """One message being answered."""
+    user_id: int
+    message: str
+    previous: str               # the user's message before this one, empty if that was forwarded
+    recent: str                 # what was said just before, by either side
+    allowed: Set[str]           # tools
+    ui: List[Dict[str, Any]]    # cards to show under the reply
+    forward_seen: bool = False  # the chat the model sees holds someone else's words
+    done: List[str] = field(default_factory=list)       # what was saved, for the user if the model fails later
+    used: Set[str] = field(default_factory=set)         # tools that succeeded
+
+
+class AgentFailed(Exception):
+    """No answer from the model. str() is a message that is safe to show, and true about what was saved."""
+
+
+def run_agent(user_message: str, user_id: int, scheduled: bool = False, forwarded: bool = False,
+              ui: Optional[List[Dict[str, Any]]] = None) -> str:
     """
-    Runs the agent loop. Sends user message and history to the LLM with available tools.
-    Executes tool calls requested by the LLM and feeds the results back until a final answer is returned.
-    
-    Args:
-        user_message: The message input by the user.
-        user_id: The database user ID of the requesting user.
-        history: Optional list of past messages in the conversation.
-        scheduled: True when a schedule triggered the run. Only read tools are offered, the chat
-            history is left out, and only the reply is saved.
-        
-    Returns:
-        The final response text from the agent.
+    Answers one message, calling tools as needed.
+
+    scheduled: a schedule triggered the run. Only read tools are available, the chat history is left
+    out, and nothing is saved to it.
+    forwarded: the text is someone else's.
+    ui: filled with cards and buttons that tools want shown under the reply.
     """
-    # 1. Load conversation history if not explicitly provided
-    summary, hours_since = None, None
-    if scheduled:
-        history = []
-    elif history is None:
-        try:
-            context = chat_history_service.get_context(user_id, limit=HISTORY_MESSAGES)
-            history, summary, hours_since = context["messages"], context["summary"], context["hours_since"]
-        except Exception as e:
-            logger.error(f"Error loading chat history: {e}")
-            history = []
+    ui = ui if ui is not None else []
+    if forwarded:
+        user_message = f"{chat_history_service.FORWARDED}\n{user_message}"
+    history: List[Dict[str, Any]] = []
+    past = {"summary": None, "hours_since": None}
+    if not scheduled:
+        past = chat_history_service.get_context(user_id, HISTORY_MESSAGES)
+        history = _history(past["messages"])
+        chat_history_service.add_chat_message(user_id, "user", user_message)
 
-    # 2. Retrieve user context for system prompt injection
-    try:
-        memories = memory_service.list_memories(user_id)[:MAX_MEMORIES]
-    except Exception as e:
-        logger.error(f"Error listing memories for context: {e}")
-        memories = None
-        
-    try:
-        todos = todo_service.find_todos(user_id, status="open", limit=40)
-        areas = todo_service.known_areas_and_projects(user_id)
-        schedules = schedule_service.list_schedules(user_id)
-    except Exception as e:
-        logger.error(f"Error listing todos for context: {e}")
-        todos, areas, schedules = None, None, None
-
-    # 3. Prepare messages with dynamic system prompt
-    system_prompt = get_system_prompt(memories=memories, todos=todos, areas=areas, schedules=schedules,
-                                      summary=summary, hours_since=hours_since)
-    if scheduled:
-        system_prompt += SCHEDULED_RULES
-    
     messages = [
-        {"role": "system", "content": system_prompt}
+        {"role": "system", "content": SCHEDULED_RULES if scheduled else RULES},
+        {"role": "system", "content": get_context(user_id, past["summary"], past["hours_since"])},
+        *history,
+        *([{"role": "system", "content": FORWARDED_RULES}] if forwarded else []),
+        {"role": "user", "content": user_message},
     ]
-    
-    # 4. Add history
-    if history:
-        # Older replies may hold ticks or doubled text, which the model would copy
-        messages.extend(
-            {**m, "content": clean_reply(m["content"])} if m["role"] == "assistant" else m for m in history
-        )
-        
-        # History holds no tool calls, so smaller models take old requests for unfinished ones and repeat them
-        messages.append({"role": "system", "content": "Every request above is already handled and saved. "
-                         "Act only on the next message, using the chat above for context."})
+    allowed = SCHEDULED_TOOLS if scheduled else FORWARDED_TOOLS if forwarded else set(registry.names())
+    said = [m["content"] for m in past.get("messages", []) if m["role"] == "user"]
+    foreign = [text.startswith(chat_history_service.FORWARDED) for text in said]
+    previous = said[-1] if said and not foreign[-1] else ""
+    recent = "\n".join(m["content"] for m in past.get("messages", [])[-2:])
+    run = Run(user_id, user_message, previous, recent, allowed, ui, forward_seen=any(foreign))
+    try:
+        reply = _loop(messages, run, len(history))
+    except Exception as e:
+        # The type only: provider errors can quote the conversation
+        logger.error(f"Agent failed: {type(e).__name__} {getattr(e, 'status_code', '')}")
+        message = _failure_message(e, run.done, bool(ui))
+        if not scheduled:
+            chat_history_service.add_chat_message(user_id, "assistant", message)
+        raise AgentFailed(message) from None
+    if not scheduled:
+        chat_history_service.add_chat_message(user_id, "assistant", reply)
+    return reply
 
-    # 5. Add current user message
-    messages.append({"role": "user", "content": user_message})
-    
-    # 6. Offer every tool; the model decides whether to call any
-    specs = registry.get_tool_specs()
-    if scheduled:
-        specs = [t for t in specs if t["function"]["name"] in SCHEDULED_TOOLS]
-    tool_args = {"tools": specs}
-    bad_tool_calls = 0
-    
-    max_iterations = 8
-    iteration = 0
-    
-    while iteration < max_iterations:
-        iteration += 1
+
+def _history(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    if not messages:
+        return []
+    out = [{"role": m["role"], "content": _short(clean_reply(m["content"]) if m["role"] == "assistant" else m["content"])}
+           for m in messages]
+    # History holds no tool calls, so smaller models take old requests for unfinished ones and repeat them
+    return out + [{"role": "system", "content": "Every request above is already handled and saved. "
+                                                "Act only on the next message, using the chat above for context."}]
+
+
+def _short(text: str) -> str:
+    return text if len(text) <= HISTORY_CHARS else text[:HISTORY_CHARS] + " …(cut)"
+
+
+def _loop(messages, run: Run, history_length: int) -> str:
+    specs = registry.specs(run.allowed)
+    bad_calls = calls = 0
+    for _ in range(MAX_STEPS):
         try:
-            logger.info(f"Agent loop iteration {iteration} for user {user_id}")
-            
-            completion = complete(
-                messages=messages,
-                temperature=0.5,
-                **tool_args
-            )
-            
-            assistant_message = completion.choices[0].message
-            tool_calls = assistant_message.tool_calls
-            
-            # If model didn't call any tools, this is the final answer
-            if not tool_calls:
-                logger.info("Agent execution completed with final text response.")
-                final_response = clean_reply(assistant_message.content)
-                
-                try:
-                    if not scheduled:
-                        chat_history_service.add_chat_message(user_id, "user", user_message)
-                    chat_history_service.add_chat_message(user_id, "assistant", final_response)
-                except Exception as history_err:
-                    logger.error(f"Error saving chat message to history: {history_err}")
-                    
-                return final_response
-                
-            # If tool calls are requested, we must append the assistant message (with tool calls) to context
-            assistant_msg_dict = {
-                "role": "assistant",
-                "content": assistant_message.content
-            }
-            
-            # Build tool calls structure for API history
-            tool_calls_list = []
-            for tc in tool_calls:
-                tool_calls_list.append({
-                    "id": tc.id,
-                    "type": tc.type,
-                    "function": {
-                        "name": tc.function.name,
-                        "arguments": tc.function.arguments
-                    }
-                })
-            assistant_msg_dict["tool_calls"] = tool_calls_list
-            messages.append(assistant_msg_dict)
-            
-            # Execute each requested tool call
-            for tc in tool_calls:
-                tool_name = tc.function.name
-                tool_args_str = tc.function.arguments
-                
-                try:
-                    tool_arguments = json.loads(tool_args_str)
-                    if not isinstance(tool_arguments, dict):
-                        tool_arguments = {}
-                except Exception as json_err:
-                    logger.error(f"Failed to parse tool arguments JSON: {tool_args_str}. Error: {json_err}")
-                    tool_arguments = {}
-                    
-                if not scheduled:
-                    tool_arguments = exact_reminder(user_message, tool_name, tool_arguments)
-
-                # Run the tool via Executor
-                result = execute_tool(tool_name, tool_arguments, user_id=user_id)
-                
-                # Append tool result to context
-                messages.append({
-                    "role": "tool",
-                    "tool_call_id": tc.id,
-                    "name": tool_name,
-                    "content": json.dumps(result)
-                })
-                
+            answer = complete(messages=messages, temperature=0.5, tools=specs).choices[0].message
         except RateLimitError:
-            logger.warning("All models are rate limited")
-            return "I've hit today's free AI limit, so I can't chat right now. Reminders still go out, and /todos, /add and /done still work."
+            raise
         except APIStatusError as e:
+            if e.status_code == TOO_LARGE and history_length:
+                del messages[2:2 + history_length]
+                history_length = 0
+                continue
             # The provider rejects tool calls whose arguments don't match the schema. Ask for a corrected one.
-            if "tool_use_failed" in str(e) and bad_tool_calls < MAX_BAD_TOOL_CALLS:
-                bad_tool_calls += 1
-                logger.warning(f"Rejected tool call, retrying: {e}")
+            if "tool_use_failed" in str(e) and bad_calls < MAX_BAD_TOOL_CALLS:
+                bad_calls += 1
                 messages.append({"role": "system", "content": f"Your last tool call was rejected: {str(e)[:400]} Correct the arguments and call it again."})
                 continue
-            logger.exception("LLM request failed")
-            return FAILED_REPLY
-        except Exception:
-            logger.exception(f"Agent loop failed at iteration {iteration}")
-            return FAILED_REPLY
+            raise
+        if not answer.tool_calls:
+            reply = clean_reply(answer.content)
+            if not reply:
+                raise RuntimeError("empty reply")
+            return reply
+        messages.append({"role": "assistant", "content": answer.content, "tool_calls": [
+            {"id": c.id, "type": c.type, "function": {"name": c.function.name, "arguments": c.function.arguments}}
+            for c in answer.tool_calls]})
+        for call in answer.tool_calls:
+            calls += 1
+            result = _run_tool(call.function, run) if calls <= MAX_TOOL_CALLS else \
+                {"success": False, "message": "Too many actions for one message. Tell the user what is left."}
+            if isinstance(result, dict):
+                run.ui.extend(result.pop("_ui", []))
+                if result.get("success"):
+                    run.used.add(call.function.name)
+                    if call.function.name not in READ_TOOLS:
+                        run.done.append(_describe(call.function.name, result))
+            messages.append({"role": "tool", "tool_call_id": call.id, "content": json.dumps(result, ensure_ascii=False)})
+        extra = history_length - LATER_HISTORY - 1  # the last entry is the note about old requests
+        if extra > 0:
+            del messages[2:2 + extra]
+            history_length -= extra
+    raise RuntimeError("too many steps")
 
-    logger.warning(f"Reached max iterations limit ({max_iterations}) in run_agent loop.")
-    return FAILED_REPLY
+
+def _run_tool(function, run: Run) -> Any:
+    name = function.name
+    if name not in run.allowed:
+        return {"success": False, "message": f"'{name}' is not available here."}
+    try:
+        args = json.loads(function.arguments or "{}")
+        assert isinstance(args, dict)
+    except (ValueError, AssertionError):
+        return {"success": False, "message": "The arguments were not valid JSON."}
+    # "I moved to Springfield" replaces an old memory: it doesn't ask for a deletion, but the new fact shows why
+    replaces = name == "delete_memory" and "add_memory" in run.used and not run.forward_seen
+    if run.forward_seen and _needs_own_words(run, name, args):
+        return {"success": False, "message": "Not done: a forwarded message came shortly before, so a plain yes or no isn't enough. "
+                                             "Ask the user to say what to remove or change, like 'delete the rent todo'."}
+    if not replaces and not intent.is_asked_for(run.message, name, args, run.previous):
+        return {"success": False, "message": "Not done: the user's message doesn't ask for that. " + (
+            "If a new fact replaces it, call add_memory first, then this again." if name == "delete_memory" else "Ask them first if it is needed.")}
+    todo = _todo(run, name, args)
+    week = intent.skipped_week(run.message)
+    if todo and todo["habit_id"] and args.get("status") == "cancelled" and week:  # one by one, each would be made up for
+        return {"success": False, "message": f"Not done: that is the whole week. Call plan_sessions once with name '{todo['title']}', times 0, week '{week}'."}
+    try:
+        due = todo["due_date"] if todo and args.get("due_time") else None
+        args = intent.check(run.message, name, args, previous=run.previous, recent=run.recent, due=due)
+    except ValueError as e:
+        return {"success": False, "message": str(e)}
+    result = registry.execute(name, args, run.user_id)
+    if name in NOT_UNDOABLE and result.get("success") and "todo" not in result:
+        try:
+            todo_service.log_other_change(run.user_id, NOT_UNDOABLE[name])
+        except Exception as e:  # the change itself is saved, so this must not look like a failure
+            log_failure(logger, "Undo note failed", e)
+    return result
+
+
+def _needs_own_words(run: Run, name: str, args: Dict[str, Any]) -> bool:
+    """
+    True for a removal or schedule change that rests on a plain no, or on a bare "yes" the user's own message before it doesn't explain.
+    What they said yes to may then come from a forwarded message, or from the assistant's answer to one.
+    """
+    if intent.is_asked_for("", name, args):  # it never needs asking
+        return False
+    previous = intent.without_a_plain_no(run.previous)
+    if not intent.agrees(run.message):
+        todo = _todo(run, name, args)
+        if todo and set(words(todo["title"])) & set(words(run.message)):  # "no gym today" names what it is about
+            return False
+        return not intent.is_asked_for(intent.without_a_plain_no(run.message), name, args, previous)
+    return intent.agrees(run.previous) or not intent.is_asked_for(previous, name, args)
+
+
+def _todo(run: Run, tool: str, args: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The todo as it is before an update."""
+    if tool != "update_todo":
+        return None
+    todo_id = str(args.get("todo_id")).strip().lstrip("#")
+    return todo_service.get_todo(run.user_id, int(todo_id)) if todo_id.isdigit() and len(todo_id) < 10 else None
+
+
+def _describe(tool: str, result: Dict[str, Any]) -> str:
+    todo = result.get("todo")
+    if todo:
+        verb = "Done" if tool == "complete_todo" else "Saved"
+        return f"{verb}: {todo['title']}" + (f" ({todo['due']})" if todo["due"] else "")
+    return result.get("message") or {"add_memory": "Saved that fact", "add_schedule": "Saved that schedule",
+                                     "set_routine": "Saved your hours", "set_day": "Noted that day"}.get(tool, "Saved a change")
+
+
+def _failure_message(error: Exception, done: List[str], has_cards: bool) -> str:
+    limited = isinstance(error, RateLimitError)
+    if done:
+        reason = "I've hit the free AI limit" if limited else "something broke on my end"
+        return "\n".join(done) + f"\n\nThat part is saved, but {reason} before I could finish. Send the rest again if anything is missing."
+    if has_cards:
+        return "Here's what I'd suggest."
+    if limited:
+        return "I've hit the free AI limit, so I can't chat right now. Reminders still go out, and /todos, /add and /done still work."
+    return "Something broke on my end and nothing was saved. Try again in a moment."

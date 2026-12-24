@@ -9,15 +9,15 @@ NOW = datetime(2026, 12, 24, 19, 30)
 
 
 def todo(**changes):
-    return {"id": 12, "title": "Fix login", "kind": "task", "area": "Work", "project": "fellowship", "tags": ["bug"],
+    return {"id": 12, "title": "Fix login", "kind": "task", "area": "Work", "project": "webshop", "tags": ["bug"],
             "priority": 1, "status": "todo", "due_date": date(2026, 12, 24), "due_time": time(21, 0), "notes": None,
-            "created_at": datetime(2026, 12, 24, 17, 13), "completed_at": None, **changes}
+            "created_at": datetime(2026, 12, 24, 17, 13), "completed_at": None, "habit_id": None, **changes}
 
 
 class Cards(unittest.TestCase):
     def test_card(self):
         self.assertEqual(todo_card(todo(), NOW),
-                         "🔴 *Fix login* `#12`\nUrgent · ⏰ today 21:00 · 📁 Work / fellowship · #bug\n"
+                         "🔴 *Fix login* `#12`\nUrgent · ⏰ today 21:00 · 📁 Work / webshop · #bug\n"
                          "🕓 Added today 17:13 (2h ago)")
         late = todo_card(todo(due_date=date(2026, 12, 22), created_at=datetime(2026, 12, 20, 9, 5), priority=4), NOW)
         self.assertIn("⚪", late)
@@ -65,6 +65,20 @@ class Buttons(unittest.TestCase):
             self.assertTrue(tg.send_message(1, "hi", reply_markup=tg.todo_keyboard(todo())))
         self.assertIn("style", sent[0]["reply_markup"]["inline_keyboard"][0][0])
         self.assertNotIn("style", sent[1]["reply_markup"]["inline_keyboard"][0][0])
+
+    def test_a_long_message_goes_on_from_the_missing_part(self):
+        sent, up = [], [True, False, False, False]
+
+        def post(method, payload):
+            ok = up.pop(0) if up else True
+            if ok:
+                sent.append(payload["text"][0])
+            return type("Reply", (), {"status_code": 200 if ok else 502, "ok": ok})
+
+        text = "a" * 3000 + "\n" + "b" * 3000
+        with patch.object(tg, "_post", post), patch.object(tg.time, "sleep"):
+            self.assertEqual([tg.send_message(1, text) for _ in range(3)], [False, True, True])
+        self.assertEqual(sent, ["a", "b", "a", "b"])  # the third is a new message, sent whole
 
 
 if __name__ == "__main__":

@@ -1,138 +1,84 @@
-from typing import Callable, Any, Dict, List, Type, Optional
-from pydantic import BaseModel
+"""Tools the model can call: a name, a description, a Pydantic schema for the arguments, and a function."""
+import logging
+from typing import Any, Callable, Dict, List, Optional, Type
+
+from pydantic import BaseModel, ValidationError
+
+from app.logs import log_failure
+
+logger = logging.getLogger(__name__)
+
 
 class Tool:
-    """
-    Wraps a python function to act as an agent tool.
-    Validates arguments using a Pydantic schema and formats the tool specification.
-    """
-    def __init__(
-        self,
-        name: str,
-        description: str,
-        args_schema: Type[BaseModel],
-        func: Callable[..., Any],
-        requires_user_id: bool = True
-    ):
-        self.name = name
-        self.description = description
-        self.args_schema = args_schema
-        self.func = func
-        self.requires_user_id = requires_user_id
-
-    def execute(self, user_id: Optional[int], **kwargs) -> Any:
-        """
-        Executes the tool function with the provided keyword arguments.
-        Automatically injects user_id if required.
-        """
-        # Validate arguments using the schema
-        validated = self.args_schema(**kwargs)
-        args_dict = validated.model_dump()
-
-        if self.requires_user_id:
-            if user_id is None:
-                raise ValueError(f"Tool '{self.name}' requires a user_id but none was provided.")
-            return self.func(user_id=user_id, **args_dict)
-        else:
-            return self.func(**args_dict)
-
-    def to_tool_spec(self) -> Dict[str, Any]:
-        """
-        Returns the OpenAI/Groq function calling tool representation of this tool.
-        """
-        schema = self.args_schema.model_json_schema()
-        cleaned_schema = self._clean_schema(schema)
-        
-        if cleaned_schema.get("type") == "object" and "required" not in cleaned_schema:
-            cleaned_schema["required"] = []
-            
-        return {
+    def __init__(self, name: str, description: str, args_schema: Type[BaseModel], func: Callable[..., Any]):
+        self.name, self.args_schema, self.func = name, args_schema, func
+        self.spec = {
             "type": "function",
             "function": {
-                "name": self.name,
-                "description": self.description,
-                "parameters": cleaned_schema
-            }
+                "name": name,
+                "description": description,
+                "parameters": {"required": [], **_clean_schema(args_schema.model_json_schema())},
+            },
         }
 
-    def _clean_schema(self, schema: Any) -> Any:
-        """
-        Recursively simplifies JSON Schema to make it fully compatible with Groq/Llama 3 tool use.
-        Specifically flattens optional fields (e.g. 'anyOf' with null) and removes titles.
-        """
-        if not isinstance(schema, dict):
-            return schema
-            
-        cleaned = {}
-        for k, v in schema.items():
-            if k == "title" and isinstance(v, str):
-                continue
-            if k == "default" and v is None:
-                continue
-                
-            if k == "anyOf" and isinstance(v, list):
-                # Filter out null type and find the actual type
-                non_null = []
-                for item in v:
-                    if isinstance(item, dict) and item.get("type") != "null":
-                        non_null.append(item)
-                if len(non_null) == 1:
-                    # Flatten the single non-null type into the current object keys
-                    cleaned.update(self._clean_schema(non_null[0]))
-                    continue
-                elif len(non_null) > 1:
-                    # Keep anyOf list but clean each schema
-                    cleaned[k] = [self._clean_schema(item) for item in non_null]
-                    continue
 
-            # Recursively clean dict values
-            if isinstance(v, dict):
-                cleaned[k] = self._clean_schema(v)
-            elif isinstance(v, list):
-                cleaned[k] = [self._clean_schema(item) if isinstance(item, dict) else item for item in v]
+def _clean_schema(schema: Any) -> Any:
+    """Drops titles and empty defaults, and turns 'X or null' into X, which Groq's tool use expects."""
+    if isinstance(schema, list):
+        return [_clean_schema(item) for item in schema]
+    if not isinstance(schema, dict):
+        return schema
+    cleaned: Dict[str, Any] = {}
+    for key, value in schema.items():
+        if (key == "title" and isinstance(value, str)) or (key == "default" and value is None):
+            continue
+        if key == "anyOf":
+            options = [item for item in value if item.get("type") != "null"]
+            if len(options) == 1:
+                cleaned.update(_clean_schema(options[0]))
             else:
-                cleaned[k] = v
-                
-        return cleaned
+                cleaned[key] = _clean_schema(options)
+            continue
+        cleaned[key] = _clean_schema(value)
+    return cleaned
 
 
 class ToolRegistry:
-    """
-    Registry for managing available agent tools.
-    """
     def __init__(self):
         self._tools: Dict[str, Tool] = {}
 
-    def register(self, tool: Tool) -> None:
-        if tool.name in self._tools:
-            raise ValueError(f"Tool with name '{tool.name}' is already registered.")
-        self._tools[tool.name] = tool
-
-    def get_tool(self, name: str) -> Optional[Tool]:
-        return self._tools.get(name)
-
-    def list_tools(self) -> List[Tool]:
-        return list(self._tools.values())
-
-    def get_tool_specs(self) -> List[Dict[str, Any]]:
-        return [tool.to_tool_spec() for tool in self.list_tools()]
-
-    def register_tool(self, name: str, description: str, args_schema: Type[BaseModel], requires_user_id: bool = True):
-        """
-        Decorator to register a tool function in the registry.
-        """
+    def register_tool(self, name: str, description: str, args_schema: Type[BaseModel]):
+        """Decorator. The function gets user_id plus the validated arguments."""
         def decorator(func: Callable[..., Any]):
-            tool = Tool(
-                name=name,
-                description=description,
-                args_schema=args_schema,
-                func=func,
-                requires_user_id=requires_user_id
-            )
-            self.register(tool)
+            if name in self._tools:
+                raise ValueError(f"Tool '{name}' is already registered.")
+            self._tools[name] = Tool(name, description, args_schema, func)
             return func
         return decorator
 
+    def names(self) -> List[str]:
+        return list(self._tools)
 
-# Global instance of the ToolRegistry
+    def specs(self, names) -> List[Dict[str, Any]]:
+        return [t.spec for t in self._tools.values() if t.name in names]
+
+    def execute(self, name: str, arguments: Optional[Dict[str, Any]], user_id: int) -> Any:
+        """Runs a tool. Failures come back as a result the model can act on. Logs never hold the user's text."""
+        tool = self._tools.get(name)
+        if not tool:
+            return {"success": False, "message": f"There is no tool '{name}'."}
+        logger.info(f"Tool {name}({', '.join(sorted(arguments or {}))})")
+        try:
+            args = tool.args_schema(**(arguments or {})).model_dump()
+            return tool.func(user_id=user_id, **args)
+        except ValidationError as e:
+            problems = "; ".join(f"{'.'.join(map(str, err['loc']))}: {err['msg']}" for err in e.errors())
+            return {"success": False, "message": f"Wrong arguments. {problems}"}
+        except ValueError as e:  # raised by the services with a message meant to be read
+            return {"success": False, "message": str(e)}
+        except Exception as e:
+            log_failure(logger, f"Tool {name} failed", e)
+            return {"success": False, "message": "That failed on the server. Nothing was changed by this call."}
+
+
 registry = ToolRegistry()

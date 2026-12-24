@@ -1,16 +1,110 @@
-import psycopg2
-import os
-from app.config import DATABASE_URL
+"""Postgres access. Services open one transaction with tx(); init_db() creates and migrates the schema."""
+import threading
+import time
+from contextlib import contextmanager
 
-# SQLite implementation (Commented out due to ephemeral storage on Render free tier)
-# import sqlite3
-# DB_PATH = "personal_agent.db"
-# def get_connection():
-#     return sqlite3.connect(DB_PATH)
+import certifi
+import psycopg2
+from psycopg2.extensions import TRANSACTION_STATUS_IDLE, TRANSACTION_STATUS_INERROR, TRANSACTION_STATUS_INTRANS
+from psycopg2.extras import RealDictCursor
+
+from app.config import DATABASE_URL, DB_SSLMODE
+
 
 def get_connection():
-    # Using Postgres (Neon.tech) for persistent storage
-    return psycopg2.connect(DATABASE_URL, sslmode='require')
+    """A new connection, for the caller to close. Everything but the migrations goes through tx()."""
+    # A connection that goes silent fails within about 30 seconds, instead of holding up reminders
+    kwargs = {"sslmode": DB_SSLMODE, "connect_timeout": 10, "keepalives_idle": 10, "keepalives_interval": 5,
+              "keepalives_count": 3, "tcp_user_timeout": 30000}
+    if DB_SSLMODE.startswith("verify"):
+        kwargs["sslrootcert"] = certifi.where()
+    return psycopg2.connect(DATABASE_URL, **kwargs)
+
+
+# Opening a connection takes several round trips to Neon, so tx() keeps a few for the next transaction.
+# An idle one doesn't stop Neon from sleeping. Reused ones rely on nothing being set for the whole session:
+# no SET without LOCAL, no session advisory locks, no temporary tables.
+MAX_IDLE = 4
+IDLE_SECONDS = 60  # Neon closes them when it sleeps, which is after minutes
+MAX_OPEN = 20  # threads in a transaction at once. Neon allows about 100, and a deploy runs two copies
+
+_idle = []  # (connection, its DATABASE_URL, when it was returned), latest last
+_idle_lock = threading.Lock()
+_slots = threading.BoundedSemaphore(MAX_OPEN)
+_thread = threading.local()
+
+
+@contextmanager
+def tx():
+    """One transaction, with dict rows: commits at the end, rolls back on an error."""
+    nested = getattr(_thread, "in_tx", False)
+    if not nested:  # a thread that already holds a connection never waits, or all of them could wait for each other
+        _slots.acquire()
+        _thread.in_tx = True
+    try:
+        conn = _begin()
+        try:
+            with conn.cursor(cursor_factory=RealDictCursor) as cursor:
+                yield cursor
+            _run(conn, "COMMIT")
+        finally:
+            _give_back(conn)
+    finally:
+        if not nested:
+            _thread.in_tx = False
+            _slots.release()
+
+
+def _run(conn, command):
+    with conn.cursor() as cursor:
+        cursor.execute(command)
+
+
+def _begin():
+    """A connection with a transaction open. BEGIN also shows whether a kept one still works: if it fails,
+    nothing has run yet, so it is safe to go on with another. Nothing after BEGIN is ever repeated."""
+    while True:
+        with _idle_lock:
+            conn, url, since = _idle.pop() if _idle else (None, None, 0)
+        if not conn:
+            break
+        if url == DATABASE_URL and time.monotonic() - since < IDLE_SECONDS:
+            try:
+                _run(conn, "BEGIN")
+                return conn
+            except psycopg2.Error:
+                pass
+        conn.close()
+        close_idle()  # the others are older, or were probably cut off together with it
+    conn = get_connection()
+    conn.autocommit = True  # psycopg2 sends no BEGIN of its own; tx() does
+    _run(conn, "BEGIN")
+    return conn
+
+
+def _give_back(conn):
+    """Keeps the connection only if it is known to be outside a transaction. Closes it otherwise."""
+    try:
+        if conn.info.transaction_status in (TRANSACTION_STATUS_INTRANS, TRANSACTION_STATUS_INERROR):
+            _run(conn, "ROLLBACK")
+    except psycopg2.Error:
+        pass  # broken, so its status is no longer idle
+    if conn.info.transaction_status == TRANSACTION_STATUS_IDLE:
+        with _idle_lock:
+            if len(_idle) < MAX_IDLE:
+                _idle.append((conn, DATABASE_URL, time.monotonic()))
+                return
+    conn.close()
+
+
+def close_idle():
+    """Closes the kept connections. Ones in use are not touched."""
+    with _idle_lock:
+        conns = [conn for conn, _, _ in _idle]
+        _idle.clear()
+    for conn in conns:
+        conn.close()
+
 
 def init_db():
     conn = get_connection()
@@ -181,8 +275,6 @@ def init_db():
     # checklist: send today's open todos as a tap-to-complete list, without an AI call
     _run_migration(conn, "schedules_checklist_v1",
                    "ALTER TABLE schedules ADD COLUMN IF NOT EXISTS checklist BOOLEAN NOT NULL DEFAULT FALSE")
-    _run_migration(conn, "default_schedules_v1", _seed_existing_users)
-    _run_migration(conn, "evening_check_v1", _add_evening_check)
     # Events become todos with kind 'event', so there is one list to search and remind from.
     # remind_before is minutes before the due time; tags are free text.
     _run_migration(conn, "todos_v2_events_tags", """
@@ -196,8 +288,113 @@ def init_db():
                'event', start_time::date, NULLIF(start_time::time, '00:00'), created_at, created_at
         FROM events
     """)
-
+    _run_migration(conn, "reliable_delivery_v1", _reliable_delivery)
+    _run_migration(conn, "planning_v1", PLANNING_SQL)
+    _run_migration(conn, "default_schedules_v1", _seed_existing_users)
+    _run_migration(conn, "evening_check_v1", _add_evening_check)
     conn.close()
+
+
+# inbox: every Telegram update, stored before it is acknowledged, so a restart can't lose one
+# and a repeated delivery can't run twice. reply: the finished answer, until Telegram has all of it.
+# remind_at / next_run_at: the moment something is due. claimed_until: a short lease while it is
+# being sent, so nothing is marked as sent before Telegram has it.
+# todo_events.batch groups everything one message or tap changed, so undo reverts all of it.
+DELIVERY_SQL = """
+    CREATE TABLE IF NOT EXISTS inbox (
+        update_id BIGINT PRIMARY KEY,
+        kind TEXT NOT NULL CHECK (kind IN ('message', 'tap')),
+        payload JSONB,
+        reply JSONB,
+        received_at TIMESTAMP NOT NULL,
+        started_at TIMESTAMP,
+        done_at TIMESTAMP
+    );
+    CREATE INDEX IF NOT EXISTS inbox_open ON inbox (kind, update_id) WHERE done_at IS NULL;
+    ALTER TABLE todos
+        ADD COLUMN IF NOT EXISTS remind_at TIMESTAMP,
+        ADD COLUMN IF NOT EXISTS claimed_until TIMESTAMP;
+    UPDATE todos SET remind_at = due_date + due_time - remind_before * interval '1 minute'
+        WHERE due_date IS NOT NULL AND due_time IS NOT NULL;
+    ALTER TABLE schedules
+        ADD COLUMN IF NOT EXISTS next_run_at TIMESTAMP,
+        ADD COLUMN IF NOT EXISTS claimed_until TIMESTAMP;
+    ALTER TABLE todo_events
+        ADD COLUMN IF NOT EXISTS batch TEXT,
+        ADD COLUMN IF NOT EXISTS actor TEXT NOT NULL DEFAULT 'user',
+        ADD COLUMN IF NOT EXISTS changed TEXT[];
+    CREATE INDEX IF NOT EXISTS todo_events_user ON todo_events (user_id, id);
+    CREATE INDEX IF NOT EXISTS chat_history_user ON chat_history (user_id, id);
+"""
+
+
+def _reliable_delivery(cursor):
+    from app.config import now_local
+    from app.services.schedule_service import next_run
+    cursor.execute(DELIVERY_SQL)
+    cursor.execute("SELECT id, days, time_of_day, last_run_on FROM schedules")
+    now = now_local()
+    for sid, days, at, last_run_on in cursor.fetchall():
+        # Something due today that has not gone out yet stays due today
+        since = now if last_run_on == now.date() else now.replace(hour=0, minute=0, second=0, microsecond=0)
+        cursor.execute("UPDATE schedules SET next_run_at = %s WHERE id = %s", (next_run(days, at, since), sid))
+
+
+# routine: usual week. day_exceptions: one date that differs. A habit with per_week is a goal for every
+# week from goal_from on. goal_weeks: the target agreed for one week, which wins over per_week; 0 means
+# skipped, called_off lists days the user doesn't want, only_days overrides the habit's for that week. A goal's sessions are todos with habit_id. plan_drafts: a plan the user has been shown and not answered.
+PLANNING_SQL = """
+    CREATE TABLE IF NOT EXISTS routine (
+        id SERIAL PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users (id),
+        name TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('work', 'sleep', 'other')),
+        days TEXT NOT NULL,
+        start_time TIME NOT NULL,
+        end_time TIME NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS day_exceptions (
+        user_id INTEGER NOT NULL REFERENCES users (id),
+        day DATE NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('off', 'hours', 'away')),
+        start_time TIME,
+        end_time TIME,
+        PRIMARY KEY (user_id, day),
+        CHECK (kind <> 'hours' OR (start_time IS NOT NULL AND end_time IS NOT NULL))
+    );
+    ALTER TABLE habits
+        ADD COLUMN IF NOT EXISTS per_week SMALLINT CHECK (per_week BETWEEN 1 AND 7),
+        ADD COLUMN IF NOT EXISTS minutes SMALLINT NOT NULL DEFAULT 60,
+        ADD COLUMN IF NOT EXISTS prefer TEXT NOT NULL DEFAULT 'any',
+        ADD COLUMN IF NOT EXISTS only_days TEXT,
+        ADD COLUMN IF NOT EXISTS goal_from DATE,
+        ADD COLUMN IF NOT EXISTS offered_week DATE;
+    CREATE TABLE IF NOT EXISTS goal_weeks (
+        habit_id INTEGER NOT NULL REFERENCES habits (id) ON DELETE CASCADE,
+        monday DATE NOT NULL,
+        target SMALLINT NOT NULL CHECK (target BETWEEN 0 AND 7),
+        called_off DATE[] NOT NULL DEFAULT '{}',
+        only_days TEXT,
+        PRIMARY KEY (habit_id, monday)
+    );
+    ALTER TABLE todos
+        ADD COLUMN IF NOT EXISTS minutes SMALLINT CHECK (minutes BETWEEN 1 AND 1440),
+        ADD COLUMN IF NOT EXISTS habit_id INTEGER REFERENCES habits (id) ON DELETE SET NULL;
+    CREATE TABLE IF NOT EXISTS plan_drafts (
+        id SERIAL PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+        habit_id INTEGER REFERENCES habits (id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        monday DATE NOT NULL,
+        goal JSONB NOT NULL,
+        repeats BOOLEAN NOT NULL,
+        fresh BOOLEAN NOT NULL,
+        done_days JSONB NOT NULL,
+        sessions JSONB NOT NULL,
+        drop_ids INTEGER[] NOT NULL,
+        created_at TIMESTAMP NOT NULL
+    );
+"""
 
 
 def _seed_existing_users(cursor):

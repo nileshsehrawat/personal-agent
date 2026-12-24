@@ -1,0 +1,8 @@
+fastapi
+uvicorn
+groq
+psycopg2-binary
+certifi
+pydantic
+python-dotenv
+requests

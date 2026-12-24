@@ -1,14 +1,16 @@
 """How a todo looks in Telegram. Drawn from the database row, so the model never types these details."""
 import re
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from app.config import now_local
+from app.formatting import literal, words
 from app.services.todo_service import PRIORITY_LABELS, due_label
 
 # Telegram has no coloured text, so priority is a coloured dot
 PRIORITY_DOTS = {1: "🔴", 2: "🟠", 3: "🔵", 4: "⚪"}
 DONE_DOT = "🟢"
+PAGE = 50  # todos in one message, each with a button. Telegram allows 100 buttons
 # A list line such as '- #12 Fix login' or '#12 Fix login'
 LISTED_TODO = re.compile(r"^[ \t]*(?:(?:[-•*]|\d+[.)])[ \t]*)?[*_`]*#(\d{1,9})\b(.*)$", re.M)
 
@@ -36,8 +38,8 @@ def _age(moment: datetime, now: datetime) -> str:
 def todo_card(todo: Dict[str, Any], now: Optional[datetime] = None) -> str:
     """Three lines: title; priority, due, place and tags; when it was added."""
     now = now or now_local()
-    title = todo["title"]
-    if not re.search(r"[*`]", title):  # bold can't wrap code
+    title = literal(todo["title"])
+    if "`" not in title:  # bold can't wrap code
         title = f"*{title}*"
     details = [PRIORITY_LABELS[todo["priority"]].capitalize()]
     if todo["kind"] == "event":
@@ -50,11 +52,22 @@ def todo_card(todo: Dict[str, Any], now: Optional[datetime] = None) -> str:
     history = f"🕓 Added {_when(todo['created_at'], now)} ({_age(todo['created_at'], now)})"
     if todo["status"] == "done" and todo["completed_at"]:
         history = f"🏁 Finished {_when(todo['completed_at'], now)} · added {_when(todo['created_at'], now)}"
-    return f"{dot(todo)} {title} `#{todo['id']}`\n{' · '.join(details)}\n{history}"
+    return f"{dot(todo)} {title} `#{todo['id']}`\n{literal(' · '.join(details))}\n{history}"
 
 
 def card_list(todos: List[Dict[str, Any]]) -> str:
     return "\n\n".join(todo_card(t) for t in todos)
+
+
+def page(todos: List[Dict[str, Any]], command: str, number: int = 1) -> Tuple[List[Dict[str, Any]], str]:
+    """The todos that fit in one message, and a line about the others. command shows this same list, page by page."""
+    pages = max(1, -(-len(todos) // PAGE))
+    number = min(max(1, number), pages)
+    if pages == 1:
+        return todos, ""
+    shown = todos[(number - 1) * PAGE:number * PAGE]
+    other = number + 1 if number < pages else 1
+    return shown, f"\n\n{len(todos) - len(shown)} more not shown here. See them with {command} {other}"
 
 
 def grouped_cards(todos: List[Dict[str, Any]], heading: str) -> str:
@@ -70,8 +83,12 @@ def listed_ids(text: str) -> List[int]:
     return [int(m.group(1)) for m in LISTED_TODO.finditer(text)]
 
 
+def without_lists(text: str) -> str:
+    return re.sub(r"\n{3,}", "\n\n", LISTED_TODO.sub("", text)).strip()
+
+
 def _letters(text: str) -> str:
-    return re.sub(r"[\W_]+", "", text).lower()
+    return "".join(words(text))
 
 
 def expand_cards(text: str, todos: List[Dict[str, Any]]) -> str:

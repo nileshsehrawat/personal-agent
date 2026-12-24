@@ -1,5 +1,4 @@
-from app.agent.agent import run_agent
-from app.agent.executor import execute_tool
-from app.agent.registry import registry
+import app.agent.tools  # noqa: F401  registers the tools
+from app.agent.agent import AgentFailed, run_agent
 
-__all__ = ["run_agent", "execute_tool", "registry"]
+__all__ = ["AgentFailed", "run_agent"]

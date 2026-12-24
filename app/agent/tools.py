@@ -1,103 +1,132 @@
-from typing import Optional
+"""The tools the model can call. Each checks its input, calls one service and returns what happened.
+
+A result may hold '_ui', a list of cards the app shows under the reply; see handlers.py. The model never sees it."""
+import logging
+from datetime import date, timedelta
+from typing import Any, Dict, Optional
+
 from app.agent.registry import registry
+from app.cards import PAGE
 from app.agent.schemas import (
-    AddTodoArgs, FindTodosArgs, UpdateTodoArgs, TodoIdArgs, UndoArgs,
-    AddScheduleArgs, ListSchedulesArgs, UpdateScheduleArgs, ScheduleIdArgs,
-    CreateHabitArgs, ListHabitsArgs, LogHabitArgs, GetHabitStreakArgs,
-    AddMemoryArgs, ListMemoriesArgs, DeleteMemoryArgs
+    AddMemoryArgs, AddScheduleArgs, AddTodoArgs, CreateHabitArgs, DeleteMemoryArgs, FindTodosArgs, HabitIdArgs, LogHabitArgs,
+    NoArgs, PlanSessionsArgs, ScheduleIdArgs, SetDayArgs, SetRoutineArgs, TodoIdArgs, UpdateScheduleArgs, UpdateTodoArgs,
 )
-from app.services import (
-    todo_service,
-    schedule_service,
-    habit_service,
-    memory_service
-)
+from app.config import now_local
+from app.dates import parse_date, parse_time, past_days, resolve_day
+from app.logs import log_failure
+from app.services import chat_history_service, habit_service, memory_service, plan_service, routine_service, schedule_service, todo_service
 
-# --- TODO TOOLS ---
+logger = logging.getLogger(__name__)
 
-def _id(value) -> Optional[int]:
-    try:
-        return int(str(value).lstrip("#"))
-    except ValueError:
-        return None
+LONG_NOTE = 300
 
 
-@registry.register_tool(
-    name="add_todo",
-    description="Add one task or event. Also the tool for every one-off reminder ('remind me at 1 PM', 'in 10 minutes').",
-    args_schema=AddTodoArgs,
-)
+def _id(value) -> int:
+    """IDs arrive as 12, '12' or '#12'. 0 matches nothing."""
+    text = str(value).strip().lstrip("#")
+    return int(text) if text.isdigit() and len(text) < 10 else 0
+
+
+def _missing(what: str, value) -> Dict[str, Any]:
+    return {"success": False, "message": f"{what} {value} not found."}
+
+
+def _also(result: Dict[str, Any], *checks) -> Dict[str, Any]:
+    """Adds follow-ups to something already saved. If one fails, the user must still hear that it was saved."""
+    for check in checks:
+        try:
+            found = check()
+            result["_ui"] = result.get("_ui", []) + found.pop("_ui", [])
+            result.update(found)
+        except Exception as e:
+            log_failure(logger, "Follow-up check failed", e)
+    return result
+
+
+# --- todos -------------------------------------------------------------------
+
+def _saved(user_id: int, todo: Dict[str, Any], **extra) -> Dict[str, Any]:
+    result = {"success": True, "todo": todo_service.to_public(todo), **extra}
+    if todo["due_date"] and todo["due_time"] and (todo["kind"] == "event" or todo["minutes"]):
+        _also(result, lambda: plan_service.after_change(user_id, [todo["due_date"]], todo))
+    return result
+
+
+@registry.register_tool("add_todo", "Add one task or event. Also the tool for every one-off reminder ('remind me at 1 PM', 'in 10 minutes').", AddTodoArgs)
 def add_todo_tool(user_id: int, **args):
     if todo_service.is_past(args.get("due_date"), args.get("due_time")):
         return {"success": False, "message": "Not saved: that time has already passed. If the user asked for this in "
                                              "their latest message, use the next time it comes up. Otherwise skip it."}
     todo = todo_service.add_todo(user_id, **args)
-    return {"success": True, "todo": todo_service.to_public(todo)}
+    return _saved(user_id, todo, **({"note": "This was already on the list, nothing was added."} if todo.get("existing") else {}))
 
 
 @registry.register_tool(
-    name="find_todos",
-    description=(
-        "Search todos. Use for 'what's pending', 'what's on my plate', 'anything for work this week', "
-        "and for the done log ('what did I finish this week')."
-    ),
-    args_schema=FindTodosArgs,
-)
-def find_todos_tool(user_id: int, status: str = "open", window: str = "all", **filters):
-    rows = todo_service.find_todos(user_id, status=status or "open", window=window or "all", **filters)
+    "find_todos",
+    "Search todos. Use for 'what's pending', 'what's on my plate', 'anything for work this week', "
+    "and for the done log ('what did I finish this week').", FindTodosArgs)
+def find_todos_tool(user_id: int, status: Optional[str] = "open", window: Optional[str] = "all", **filters):
+    rows = todo_service.find_todos(user_id, status=status or "open", window=window or "all", limit=todo_service.EVERYTHING, **filters)
+    count, rows = len(rows), rows[:PAGE]
     # Grouped here so replies list each area once, most pressing first within it
-    by_area = {}
+    by_area: Dict[str, list] = {}
     for r in rows:
-        t = todo_service.to_public(r)
-        by_area.setdefault(t.pop("area"), []).append(
-            {k: v for k, v in t.items() if v is not None and k not in ("due_date", "due_time", "kind") or v == "event"}
-        )
-    return {"count": len(rows), "by_area": by_area}
+        t = {k: v for k, v in todo_service.to_public(r).items() if v is not None and k not in ("due_date", "due_time", "reminder")}
+        if len(rows) > 1 and len(t.get("notes") or "") > LONG_NOTE:
+            t["notes"] = t["notes"][:LONG_NOTE] + "…"
+        by_area.setdefault(t.pop("area"), []).append(t)
+    found = {"count": count, "by_area": by_area}
+    if count > len(rows):
+        found["tell_user"] = f"{count - len(rows)} more match and are not shown. Say so: /todos has every open one, or ask for one area."
+    return found
 
 
-@registry.register_tool(
-    name="update_todo",
-    description="Change a todo: reschedule, reprioritise, rename, move area/project, mark as doing, or cancel.",
-    args_schema=UpdateTodoArgs,
-)
+def _passed(todo: Dict[str, Any], changes: Dict[str, Any]) -> Optional[str]:
+    """Why this change would leave the todo at a time that is over, with no reminder. None if it would not."""
+    given = {k for k, v in changes.items() if v is not None}
+    if changes.get("status") == "cancelled" or not given & {"due_date", "due_time"}:
+        return None
+    day = parse_date(changes["due_date"]) if "due_date" in given else todo["due_date"]
+    at = parse_time(changes["due_time"]) if "due_time" in given else todo["due_time"]
+    if not todo_service.is_past(day, at):
+        return None
+    if (day, at) == (todo["due_date"], todo["due_time"]) and given - {"due_date", "due_time"}:
+        return None  # it was overdue already, and something else about it changes
+    if "due_time" not in given and day < now_local().date():
+        return None  # a past date on purpose
+    return (f"Not changed: {day:%a %d %b} {at:%H:%M} has already passed. If the user means the next time it comes up, "
+            "send that due_date and due_time. Otherwise ask.")
+
+
+@registry.register_tool("update_todo", "Change a todo: reschedule, reprioritise, rename, move area/project, mark as doing, or cancel.", UpdateTodoArgs)
 def update_todo_tool(user_id: int, todo_id, **changes):
-    tid = _id(todo_id)
-    todo = todo_service.update_todo(user_id, tid, **changes) if tid else None
+    before = todo_service.get_todo(user_id, _id(todo_id))
+    problem = before and _passed(before, changes)
+    if problem:
+        return {"success": False, "message": problem}
+    todo = todo_service.update_todo(user_id, _id(todo_id), **changes)
     if not todo:
-        return {"success": False, "message": f"Todo {todo_id} not found."}
-    return {"success": True, "todo": todo_service.to_public(todo)}
+        return _missing("Todo", todo_id)
+    if todo["status"] == "cancelled":
+        return _also({"success": True, "todo": todo_service.to_public(todo)}, lambda: plan_service.make_up(user_id, todo))
+    return _saved(user_id, todo)
 
 
-@registry.register_tool(
-    name="complete_todo",
-    description="Mark a todo as done. It moves to the done log.",
-    args_schema=TodoIdArgs,
-)
+@registry.register_tool("complete_todo", "Mark a todo as done. It moves to the done log.", TodoIdArgs)
 def complete_todo_tool(user_id: int, todo_id):
-    tid = _id(todo_id)
-    todo = todo_service.complete_todo(user_id, tid) if tid else None
-    if not todo:
-        return {"success": False, "message": f"Todo {todo_id} not found."}
-    return {"success": True, "todo": todo_service.to_public(todo)}
+    todo = todo_service.complete_todo(user_id, _id(todo_id))
+    return {"success": True, "todo": todo_service.to_public(todo)} if todo else _missing("Todo", todo_id)
 
 
-@registry.register_tool(
-    name="delete_todo",
-    description="Permanently delete a todo added by mistake. To drop a real todo, use update_todo with status cancelled.",
-    args_schema=TodoIdArgs,
-)
+@registry.register_tool("delete_todo", "Permanently delete a todo added by mistake. To drop a real todo, use update_todo with status cancelled.", TodoIdArgs)
 def delete_todo_tool(user_id: int, todo_id):
-    tid = _id(todo_id)
-    if tid and todo_service.delete_todo(user_id, tid):
-        return {"success": True, "message": f"Todo {todo_id} deleted."}
-    return {"success": False, "message": f"Todo {todo_id} not found."}
+    todo = todo_service.get_todo(user_id, _id(todo_id))
+    if not todo or not todo_service.delete_todo(user_id, todo["id"]):
+        return _missing("Todo", todo_id)
+    return _also({"success": True, "message": f"Deleted: {todo['title']}"}, lambda: plan_service.make_up(user_id, todo))
 
 
-@registry.register_tool(
-    name="undo_last_change",
-    description="Undo the user's last todo change (add, edit, complete, cancel or delete) from the last 10 minutes.",
-    args_schema=UndoArgs,
-)
+@registry.register_tool("undo_last_change", "Undo what the user's previous message or tap changed in their todos, within 10 minutes.", NoArgs)
 def undo_tool(user_id: int):
     result = todo_service.undo_last(user_id)
     if not result:
@@ -105,174 +134,136 @@ def undo_tool(user_id: int):
     return {"success": True, "message": result}
 
 
-# --- SCHEDULE TOOLS ---
+# --- planning ----------------------------------------------------------------
+
+@registry.register_tool("set_routine", "Save the user's usual weekly hours: office, sleep, classes.", SetRoutineArgs)
+def set_routine_tool(user_id: int, **args):
+    saved = routine_service.set_routine(user_id, **args)
+    today = now_local().date()
+    return _also({"success": True, "saved": saved, "tell_user": "Say which days and hours were saved."},
+                 lambda: plan_service.after_change(user_id, [today + timedelta(days=n) for n in range(14)]),
+                 lambda: {"_ui": plan_service.refresh_drafts(user_id)})
+
 
 @registry.register_tool(
-    name="add_schedule",
-    description="Create a REPEATING message. Only when the user says it repeats (every day, weekdays, each Monday). Never for a one-off reminder.",
-    args_schema=AddScheduleArgs,
-)
+    "set_day", "One date differs from the routine: day off, leave, holiday, half day, working late, trip, sick. A meeting is add_todo.", SetDayArgs)
+def set_day_tool(user_id: int, day: str, type: str, last_day: Optional[str] = None, start: Optional[str] = None, end: Optional[str] = None):
+    now = now_local()
+    first = resolve_day(day, now.date())
+    last = resolve_day(last_day, now.date(), after=first) if last_day else first
+    days = routine_service.set_day(user_id, first, last, type, start, end, now)
+    result = _also({"success": True, "message": f"Noted: {type.replace('_', ' ')}, {first:%a %d %b}" + (f" to {last:%a %d %b}" if last > first else "")},
+                   lambda: {"days": [plan_service.day_public(v) for v in plan_service.load_days(user_id, first, min(len(days), 7), now)]},
+                   lambda: plan_service.after_change(user_id, days),
+                   lambda: {"_ui": plan_service.refresh_drafts(user_id)})
+    if type == "off" and len(days) == 1:
+        _also(result, lambda: {"_ui": plan_service.pull_forward(user_id, first)})
+        if (first - now.date()).days <= 1:
+            _also(result, lambda: _what_fits(user_id, first))
+    return result
+
+
+def _what_fits(user_id: int, day: date) -> Dict[str, Any]:
+    found = plan_service.fits(user_id, day)
+    if found["fits"]:
+        found["tell_user"] = "The app lists these todos under your reply, so don't list any yourself."
+        found["_ui"] = [{"todo_ids": [t["id"] for t in found["fits"]]}]
+    return found
+
+
+@registry.register_tool(
+    "plan_sessions",
+    "Find the best days and times for something to do N times in a week ('gym 4 times this week'), or change that plan. "
+    "The app picks the times and shows them with buttons; nothing is saved until the user taps.", PlanSessionsArgs)
+def plan_sessions_tool(user_id: int, **args):
+    return plan_service.propose(user_id, **args)
+
+
+# --- schedules -----------------------------------------------------------------
+
+@registry.register_tool("add_schedule", "Create a REPEATING message. Only when the user says it repeats (every day, weekdays, each Monday). Never for a one-off reminder.", AddScheduleArgs)
 def add_schedule_tool(user_id: int, **args):
-    try:
-        row = schedule_service.add_schedule(user_id, **{k: v for k, v in args.items() if v is not None})
-    except ValueError as e:
-        return {"success": False, "message": str(e)}
+    row = schedule_service.add_schedule(user_id, **{k: v for k, v in args.items() if v is not None})
     return {"success": True, "schedule": schedule_service.to_public(row)}
 
 
-@registry.register_tool(
-    name="list_schedules",
-    description="List scheduled messages, including the morning brief and weekly review.",
-    args_schema=ListSchedulesArgs,
-)
+@registry.register_tool("list_schedules", "Scheduled messages with their full instructions. Needed only before changing what one contains.", NoArgs)
 def list_schedules_tool(user_id: int):
-    return [schedule_service.to_public(s) for s in schedule_service.list_schedules(user_id)]
+    return {"schedules": [schedule_service.to_public(s) for s in schedule_service.list_schedules(user_id)]}
 
 
-@registry.register_tool(
-    name="update_schedule",
-    description="Change a scheduled message: time, days, what it contains (instruction), buttons, or pause/resume.",
-    args_schema=UpdateScheduleArgs,
-)
+@registry.register_tool("update_schedule", "Change a scheduled message: time, days, what it contains (instruction), buttons, or pause/resume.", UpdateScheduleArgs)
 def update_schedule_tool(user_id: int, schedule_id, **changes):
-    sid = _id(schedule_id)
-    try:
-        row = schedule_service.update_schedule(user_id, sid, **changes) if sid else None
-    except ValueError as e:
-        return {"success": False, "message": str(e)}
-    if not row:
-        return {"success": False, "message": f"Schedule {schedule_id} not found."}
-    return {"success": True, "schedule": schedule_service.to_public(row)}
+    row = schedule_service.update_schedule(user_id, _id(schedule_id), **changes)
+    return {"success": True, "schedule": schedule_service.to_public(row)} if row else _missing("Schedule", schedule_id)
 
 
-@registry.register_tool(
-    name="delete_schedule",
-    description="Delete a scheduled message.",
-    args_schema=ScheduleIdArgs,
-)
+@registry.register_tool("delete_schedule", "Delete a scheduled message.", ScheduleIdArgs)
 def delete_schedule_tool(user_id: int, schedule_id):
-    sid = _id(schedule_id)
-    if sid and schedule_service.delete_schedule(user_id, sid):
+    if schedule_service.delete_schedule(user_id, _id(schedule_id)):
         return {"success": True, "message": f"Schedule {schedule_id} deleted."}
-    return {"success": False, "message": f"Schedule {schedule_id} not found."}
+    return _missing("Schedule", schedule_id)
 
 
-# --- HABIT TOOLS ---
+# --- habits --------------------------------------------------------------------
 
-@registry.register_tool(
-    name="create_habit",
-    description="Create a new habit to track, such as drinking water or exercising daily.",
-    args_schema=CreateHabitArgs,
-    requires_user_id=True
-)
-def create_habit_tool(user_id: int, name: str, frequency: str = "daily"):
-    habit_id = habit_service.create_habit(user_id, name, frequency)
-    return {"success": True, "habit_id": habit_id, "message": f"Habit '{name}' created successfully."}
+@registry.register_tool("create_habit", "Track a daily or weekly habit and its streak. 'N times a week' is plan_sessions.", CreateHabitArgs)
+def create_habit_tool(user_id: int, name: str, frequency: Optional[str] = "daily"):
+    return {"success": True, "habit_id": habit_service.create_habit(user_id, name, frequency)}
 
 
-@registry.register_tool(
-    name="list_habits",
-    description="List all habits tracked by the user and their current streaks.",
-    args_schema=ListHabitsArgs,
-    requires_user_id=True
-)
+@registry.register_tool("list_habits", "Habits with streaks, and progress on weekly goals.", NoArgs)
 def list_habits_tool(user_id: int):
-    habits = habit_service.list_habits(user_id)
-    # database tuple: (id, user_id, name, frequency, created_at)
-    formatted = []
-    for h in habits:
-        streak = habit_service.get_streak(h[0])
-        formatted.append({
-            "id": h[0],
-            "user_id": h[1],
-            "name": h[2],
-            "frequency": h[3],
-            "streak": streak,
-            "created_at": str(h[4]) if h[4] is not None else None
-        })
-    return formatted
+    return {"habits": [
+        {"id": h["id"], "name": h["name"],
+         **({"this_week": f"{h['done_this_week']} of {h['target']}"} if h["target"]
+            else {"streak": f"{h['streak']} {'weeks' if h['frequency'] == 'weekly' else 'days'}"})}
+        for h in habit_service.list_habits(user_id)]}
 
 
-@registry.register_tool(
-    name="log_habit",
-    description="Log/mark a habit as completed/done for today.",
-    args_schema=LogHabitArgs,
-    requires_user_id=True
-)
-def log_habit_tool(user_id: int, habit_id):
-    try:
-        id_val = int(habit_id)
-    except ValueError:
-        return {"success": False, "message": f"Invalid habit ID format: '{habit_id}'. Must be a number."}
-    success = habit_service.log_habit(user_id, id_val)
-    if success:
-        return {"success": True, "message": f"Habit {habit_id} logged successfully for today."}
-    return {"success": False, "message": f"Could not log habit {habit_id}. It may already be logged for today or does not exist."}
+@registry.register_tool("log_habit", "The user did a habit or a weekly goal such as gym, today or on an earlier day. Also completes its planned session.", LogHabitArgs)
+def log_habit_tool(user_id: int, habit_id, day: Optional[str] = "today", undo: Optional[bool] = False):
+    habit = habit_service.get_habit(user_id, _id(habit_id))
+    if not habit:
+        return _missing("Habit", habit_id)
+    days = past_days(day or "today", now_local().date())
+    if len(days) != 1:
+        return {"success": False, "message": "Give one day of the past week, e.g. today, yesterday or mon."}
+    on = days.pop()
+    if not undo:
+        return plan_service.log_done(user_id, habit, on)
+    removed = habit_service.unlog_habit(user_id, habit["id"], on)
+    completed = [t for t in todo_service.find_todos(user_id, status="done", kind="task", limit=200)
+                 if t["habit_id"] == habit["id"] and min(t["completed_at"].date(), t["due_date"] or on) == on]  # the day it counts for
+    for t in completed:
+        todo_service.reopen_todo(user_id, t["id"])
+    if not removed and not completed:
+        return {"success": False, "message": f"{habit['name']} wasn't marked as done on {on:%a}, so nothing changed."}
+    return {"success": True, "message": f"{habit['name']} no longer counts as done on {on:%a}."}
 
 
-@registry.register_tool(
-    name="get_habit_streak",
-    description="Get the current daily/weekly streak count for a habit.",
-    args_schema=GetHabitStreakArgs,
-    requires_user_id=True
-)
-def get_habit_streak_tool(user_id: int, habit_id):
-    try:
-        id_val = int(habit_id)
-    except ValueError:
-        return {"success": False, "message": f"Invalid habit ID format: '{habit_id}'. Must be a number."}
-    if not any(h[0] == id_val for h in habit_service.list_habits(user_id)):
-        return {"success": False, "message": f"Habit {habit_id} not found."}
-    streak = habit_service.get_streak(id_val)
-    return {"habit_id": habit_id, "streak": streak}
+@registry.register_tool("delete_habit", "Stop tracking a habit and forget its streak.", HabitIdArgs)
+def delete_habit_tool(user_id: int, habit_id):
+    for t in todo_service.find_todos(user_id, kind="task", limit=200):
+        if t["habit_id"] and t["habit_id"] == _id(habit_id):
+            todo_service.update_todo(user_id, t["id"], status="cancelled")
+    name = habit_service.delete_habit(user_id, _id(habit_id))
+    return {"success": True, "message": f"No longer tracking {name}, and its planned sessions are cancelled."} if name else _missing("Habit", habit_id)
 
 
-# --- MEMORY TOOLS ---
+# --- memory --------------------------------------------------------------------
 
-@registry.register_tool(
-    name="add_memory",
-    description="Save one new lasting fact the user just told you. Never for facts already listed under MEMORIES.",
-    args_schema=AddMemoryArgs,
-    requires_user_id=True
-)
-def add_memory_tool(user_id: int, content: str, importance: int = 1):
-    memory_id = memory_service.add_memory(user_id, content, importance)
-    return {"success": True, "memory_id": memory_id, "message": "Information saved to long-term memory."}
+@registry.register_tool("add_memory", "Save one new lasting fact the user just told you. Never for facts already listed under MEMORIES.", AddMemoryArgs)
+def add_memory_tool(user_id: int, content: str, importance: Optional[int] = 1):
+    if memory_service.is_secret(content):
+        return {"success": False, "message": "Not saved: passwords, codes and card numbers are never stored."}
+    return {"success": True, "memory_id": memory_service.add_memory(user_id, content, importance)}
 
 
-@registry.register_tool(
-    name="list_memories",
-    description="List all stored memories and facts about the user.",
-    args_schema=ListMemoriesArgs,
-    requires_user_id=True
-)
-def list_memories_tool(user_id: int):
-    memories = memory_service.list_memories(user_id)
-    # database tuple: (id, user_id, content, importance, created_at)
-    formatted = []
-    for m in memories:
-        formatted.append({
-            "id": m[0],
-            "user_id": m[1],
-            "content": m[2],
-            "importance": m[3],
-            "created_at": str(m[4]) if m[4] is not None else None
-        })
-    return formatted
-
-
-@registry.register_tool(
-    name="delete_memory",
-    description="Delete a stored memory or fact by its ID.",
-    args_schema=DeleteMemoryArgs,
-    requires_user_id=True
-)
+@registry.register_tool("delete_memory", "Delete a stored fact by its ID.", DeleteMemoryArgs)
 def delete_memory_tool(user_id: int, memory_id):
-    try:
-        id_val = int(memory_id)
-    except ValueError:
-        return {"success": False, "message": f"Invalid memory ID format: '{memory_id}'. Must be a number."}
-    success = memory_service.delete_memory(user_id, id_val)
-    if success:
-        return {"success": True, "message": f"Memory {memory_id} deleted."}
-    return {"success": False, "message": f"Memory {memory_id} not found."}
+    deleted = memory_service.delete_memory(user_id, _id(memory_id))
+    if not deleted:
+        return _missing("Memory", memory_id)
+    chat_history_service.forget(user_id, deleted)
+    return {"success": True, "message": f"Forgotten: {deleted}"}
