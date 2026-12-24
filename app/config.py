@@ -1,4 +1,5 @@
 import os
+import re
 from datetime import datetime
 from zoneinfo import ZoneInfo
 from dotenv import load_dotenv
@@ -8,8 +9,10 @@ load_dotenv()
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN")
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 DATABASE_URL = os.getenv("DATABASE_URL")
+# Checks the database server's certificate. Set to "require" only for a local Postgres with its own certificate.
+DB_SSLMODE = os.getenv("DB_SSLMODE", "verify-full")
 
-# Model used by the agent loop and ask_llm. Change here to switch models.
+# Main chat model. Change here to switch models.
 LLM_MODEL = os.getenv("LLM_MODEL", "openai/gpt-oss-120b")
 # Used in order when a model hits its rate limit. Comma-separated; each model has its own Groq quota.
 LLM_FALLBACK_MODELS = [
@@ -22,10 +25,11 @@ LLM_DIGEST_MODEL = os.getenv("LLM_DIGEST_MODEL", "openai/gpt-oss-20b")
 # Telegram sends this in X-Telegram-Bot-Api-Secret-Token. Set it with setWebhook's secret_token.
 TELEGRAM_WEBHOOK_SECRET = os.getenv("TELEGRAM_WEBHOOK_SECRET")
 
-# Comma-separated Telegram chat IDs allowed to use the bot. Empty means anyone.
-ALLOWED_CHAT_IDS = {
-    int(x) for x in os.getenv("ALLOWED_CHAT_IDS", "").replace(" ", "").split(",") if x
-}
+# Comma-separated Telegram user IDs allowed to use the bot. Empty means nobody.
+try:
+    ALLOWED_CHAT_IDS = {int(x) for x in os.getenv("ALLOWED_CHAT_IDS", "").replace(" ", "").split(",") if x}
+except ValueError:
+    ALLOWED_CHAT_IDS = set()  # setup_problems() reports it
 
 # Key for the REST API and debug endpoints (X-API-Key header). Unset means they are disabled.
 API_KEY = os.getenv("API_KEY")
@@ -38,6 +42,17 @@ PUBLIC_URL = os.getenv("RENDER_EXTERNAL_URL", "")
 ACTIVE_FROM_HOUR = int(os.getenv("ACTIVE_FROM_HOUR", "8"))
 
 TIMEZONE = ZoneInfo(os.getenv("TIMEZONE", "Asia/Kolkata"))
+
+
+def setup_problems() -> list:
+    """The required variables that are missing or unusable. Names only: values must not reach the logs."""
+    problems = [name for name in ("TELEGRAM_TOKEN", "GROQ_API_KEY", "DATABASE_URL", "TELEGRAM_WEBHOOK_SECRET", "ALLOWED_CHAT_IDS")
+                if not os.getenv(name, "").strip()]
+    if not ALLOWED_CHAT_IDS and "ALLOWED_CHAT_IDS" not in problems:
+        problems.append("ALLOWED_CHAT_IDS (must be numbers separated by commas)")
+    if "DATABASE_URL" not in problems and not re.match(r"postgres(?:ql)?://", DATABASE_URL):  # the driver's error would show the password
+        problems.append("DATABASE_URL (must start with postgresql://, without quotes)")
+    return problems
 
 
 def now_local() -> datetime:
