@@ -1,0 +1,15 @@
+# Backup for the morning start: wakes the server if the cron service could not.
+# After that the server keeps itself awake until midnight (app/keepalive.py).
+name: Wake server
+on:
+  schedule:
+    - cron: "35 2 * * *" # 08:05 IST
+    - cron: "5 3 * * *" # 08:35 IST
+  workflow_dispatch:
+permissions: {}
+jobs:
+  wake:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - run: curl -fsS --max-time 90 --retry 6 --retry-delay 30 --retry-all-errors https://personal-agent-priy.onrender.com/

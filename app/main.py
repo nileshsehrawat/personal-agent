@@ -1,6 +1,7 @@
 import logging
 import os
 import secrets
+from contextlib import asynccontextmanager
 from fastapi import APIRouter, BackgroundTasks, Depends, FastAPI, Header, HTTPException, Request
 from typing import Optional
 
@@ -10,7 +11,7 @@ from app.llm_service import ask_llm
 from app.telegram_service import (
     answer_callback, checklist_ids, checklist_keyboard, edit_buttons, is_left_today, send_message, send_typing
 )
-from app import scheduler
+from app import keepalive, scheduler
 from app.cards import card_list, expand_cards, grouped_cards, listed_ids, todo_card
 from app.db_service import init_db
 from app.agent import run_agent
@@ -36,7 +37,18 @@ if not TELEGRAM_WEBHOOK_SECRET:
 if not ALLOWED_CHAT_IDS:
     logger.warning("ALLOWED_CHAT_IDS not set: any Telegram user can use the bot.")
 
-app = FastAPI(title="Personal Agent API")
+STARTED_AT = now_local()
+_last_cron_at = None
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    stop = keepalive.start()
+    yield
+    stop.set()
+
+
+app = FastAPI(title="Personal Agent API", lifespan=lifespan)
 
 
 def require_api_key(x_api_key: Optional[str] = Header(None)):
@@ -55,7 +67,14 @@ init_db()
 @app.get("/")
 def root():
     # Render sets RENDER_GIT_COMMIT, so this shows which deploy is live
-    return {"status": "running", "message": "Personal Agent API is active", "commit": os.getenv("RENDER_GIT_COMMIT", "")[:7]}
+    return {
+        "status": "running",
+        "message": "Personal Agent API is active",
+        "commit": os.getenv("RENDER_GIT_COMMIT", "")[:7],
+        # If last_cron stays empty, the cron service is not getting through
+        "started": f"{STARTED_AT:%Y-%m-%d %H:%M}",
+        "last_cron": f"{_last_cron_at:%Y-%m-%d %H:%M}" if _last_cron_at else None,
+    }
 
 # --- COMMAND ROUTER ---
 def handle_command(command_text: str, user_id: int, username: str):
@@ -314,6 +333,8 @@ def cron_tick(request: Request, background_tasks: BackgroundTasks, x_cron_secret
             f"headers received: {sorted(request.headers.keys())}"
         )
         raise HTTPException(status_code=401, detail="Invalid cron secret")
+    global _last_cron_at
+    _last_cron_at = now_local()
     background_tasks.add_task(scheduler.tick)
     return {"ok": True}
 
