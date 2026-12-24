@@ -1,6 +1,5 @@
 import logging
 import os
-import re
 import secrets
 from fastapi import APIRouter, BackgroundTasks, Depends, FastAPI, Header, HTTPException, Request
 from typing import Optional
@@ -12,6 +11,7 @@ from app.telegram_service import (
     answer_callback, checklist_ids, checklist_keyboard, edit_buttons, is_left_today, send_message, send_typing
 )
 from app import scheduler
+from app.cards import card_list, expand_cards, grouped_cards, listed_ids, todo_card
 from app.db_service import init_db
 from app.agent import run_agent
 from app.agent.digest import digest_chat
@@ -58,12 +58,6 @@ def root():
     return {"status": "running", "message": "Personal Agent API is active", "commit": os.getenv("RENDER_GIT_COMMIT", "")[:7]}
 
 # --- COMMAND ROUTER ---
-def _todo_text(t) -> str:
-    pub = todo_service.to_public(t)
-    bits = [b for b in (pub["priority"] if pub["priority"] != "medium" else None, pub["due"]) if b]
-    return f"`#{t['id']}` {t['title']}" + (f" ({', '.join(bits)})" if bits else "")
-
-
 def handle_command(command_text: str, user_id: int, username: str):
     parts = command_text.split(" ", 1)
     cmd = parts[0].lower()
@@ -88,9 +82,9 @@ def handle_command(command_text: str, user_id: int, username: str):
         habits = habit_service.list_habits(user_id)
 
         summary = f"Good day, {username}!\n\n📝 *Todos for today*\n"
-        summary += "\n".join(_todo_text(t) for t in todos) if todos else "Nothing due today."
+        summary += card_list(todos) if todos else "Nothing due today."
         summary += "\n\n📅 *Upcoming events*\n"
-        summary += "\n".join(_todo_text(e) for e in events) if events else "No upcoming events."
+        summary += card_list(events) if events else "No upcoming events."
         summary += "\n\n🔥 *Habit streaks*\n"
         summary += "\n".join(f"[{h[0]}] {h[2]}: {habit_service.get_streak(h[0])} days" for h in habits) if habits else "No habits tracked."
         return summary
@@ -99,12 +93,12 @@ def handle_command(command_text: str, user_id: int, username: str):
     if cmd in ("/add", "/addtask"):
         if not args: return "Usage: /add <title>"
         todo = todo_service.add_todo(user_id, args)
-        return f"Added #{todo['id']}: {todo['title']}"
+        return "Added.\n\n" + todo_card(todo)
 
     if cmd in ("/todos", "/tasks"):
         todos = todo_service.find_todos(user_id, status="open")
         if not todos: return "No open todos."
-        return "*Open todos:*\n" + "\n".join(_todo_text(t) for t in todos)
+        return grouped_cards(todos, "Open todos")
 
     if cmd in ("/done", "/del", "/deltask"):
         if not args: return f"Usage: {cmd} <id>"
@@ -146,7 +140,7 @@ def handle_command(command_text: str, user_id: int, username: str):
     if cmd == "/events":
         events = todo_service.find_todos(user_id, status="open", kind="event")
         if not events: return "No upcoming events."
-        return "*Upcoming events:*\n" + "\n".join(_todo_text(e) for e in events)
+        return grouped_cards(events, "Upcoming events")
 
     # --- MEMORY COMMANDS ---
     if cmd == "/addmemory":
@@ -174,8 +168,6 @@ def handle_command(command_text: str, user_id: int, username: str):
 
 # --- TELEGRAM WEBHOOK ---
 MAX_CHECKLIST = 10
-# A list line such as '- #12 Fix login' or '#12 Fix login'. Any reply that lists open todos gets a checklist under it.
-LISTED_TODO = re.compile(r"^\s*(?:(?:[-•*]|\d+[.)])\s*)?[*_`]*#(\d{1,9})\b", re.M)
 
 @app.get("/webhook")
 def webhook_info():
@@ -183,9 +175,9 @@ def webhook_info():
 
 def _checklist(user_id: int, ids, open_only: bool = False):
     """Checklist buttons for these todos as they are now. Events are left out, they end by themselves."""
-    todos = [todo_service.get_todo(user_id, i) for i in list(dict.fromkeys(ids))[:MAX_CHECKLIST]]
-    todos = [t for t in todos if t and t["kind"] == "task" and not (open_only and t["status"] == "done")]
-    return checklist_keyboard(todos, now_local().date())
+    todos = [t for t in todo_service.get_todos(user_id, ids)
+             if t["kind"] == "task" and not (open_only and t["status"] == "done")]
+    return checklist_keyboard(todos[:MAX_CHECKLIST], now_local().date())
 
 
 def _checklist_tap(user_id: int, action: str, todo_id: int, ids) -> str:
@@ -195,7 +187,7 @@ def _checklist_tap(user_id: int, action: str, todo_id: int, ids) -> str:
             return "Todo not found"
         return f"{'Done' if todo['status'] == 'done' else 'Reopened'}: {todo['title']}"
     today = now_local().date()
-    left = [t for t in (todo_service.get_todo(user_id, i) for i in ids) if t and is_left_today(t, today)]
+    left = [t for t in todo_service.get_todos(user_id, ids) if is_left_today(t, today)]
     for t in left:
         todo_service.snooze_todo(user_id, t["id"], days=1)
     return f"Moved {len(left)} to tomorrow"
@@ -216,8 +208,8 @@ def process_message(chat_id: int, username: str, message_text: str):
         # Everything else goes to the agent, which decides whether to chat or call tools
         send_typing(chat_id)
         reply = run_agent(message_text, user_id)
-        ids = [int(i) for i in LISTED_TODO.findall(reply)]
-        send_message(chat_id, reply, reply_markup=_checklist(user_id, ids, open_only=True))
+        ids = listed_ids(reply)
+        send_message(chat_id, expand_cards(reply, todo_service.get_todos(user_id, ids)), reply_markup=_checklist(user_id, ids, open_only=True))
         scheduler.arm()  # the message may have added a reminder due soon
         digest_chat(user_id)
     except Exception:

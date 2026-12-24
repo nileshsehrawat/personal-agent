@@ -9,6 +9,7 @@ from datetime import timedelta
 from typing import Optional
 
 from app.agent import run_agent
+from app.cards import card_list, expand_cards, listed_ids, todo_card
 from app.config import now_local
 from app.services import schedule_service, todo_service
 from app.telegram_service import checklist_keyboard, send_message, todo_keyboard
@@ -23,13 +24,8 @@ _timer_lock = threading.Lock()
 
 
 def _reminder_text(todo) -> str:
-    when = todo["due_time"].strftime("%H:%M")
-    if todo["nudge"]:
-        text = f"{todo['nudge']}\n\n*{todo['title']}* · {when}"
-    else:
-        where = todo["area"] + (f"/{todo['project']}" if todo["project"] else "")
-        text = f"*{todo['title']}*\n{when} · {where}"
-    return text + (f"\n{todo['notes'][:500]}" if todo["notes"] else "")
+    text = f"{todo['nudge']}\n\n" if todo["nudge"] else ""
+    return text + todo_card(todo) + (f"\n\n{todo['notes'][:500]}" if todo["notes"] else "")
 
 
 def _remind(todo, chat_id) -> bool:
@@ -60,11 +56,13 @@ def run_due_schedules() -> int:
                 ran += _remind(todo, s["telegram_id"])
                 continue
             if s["checklist"]:
-                markup = _today_checklist(s["user_id"])
-                if markup:  # nothing open means nothing to say
-                    ran += send_message(s["telegram_id"], s["instruction"], reply_markup=markup)
+                todos = todo_service.actionable_todos(s["user_id"])
+                if todos:  # nothing open means nothing to say
+                    ran += send_message(s["telegram_id"], f"{s['instruction']}\n\n{card_list(todos)}",
+                                        reply_markup=checklist_keyboard(todos, now_local().date()))
                 continue
             text = run_agent(f"{s['name']}: {s['instruction']}", s["user_id"], scheduled=True)
+            text = expand_cards(text, todo_service.get_todos(s["user_id"], listed_ids(text)))
             markup = _today_checklist(s["user_id"]) if s["todo_buttons"] else None
             send_message(s["telegram_id"], text, reply_markup=markup)
             ran += 1

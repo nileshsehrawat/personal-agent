@@ -112,14 +112,14 @@ class Todos(unittest.TestCase):
         with patch.object(scheduler, "send_message", lambda c, t, reply_markup=None: sent.append((t, reply_markup)) or True):
             scheduler.send_due_reminders()
             scheduler.send_due_reminders()
-        got = {t.split("\n")[0]: m for t, m in sent}
+        got = {t.split(" `#")[0]: m for t, m in sent}
         self.assertEqual(len(sent), 2)
-        self.assertEqual([b["text"] for b in got["*Feed Dollar*"]["inline_keyboard"][0]], ["Done", "+1h", "Tomorrow"])
-        self.assertIsNotNone(got["*Standup*"])
+        self.assertEqual([b["text"] for b in got["🔵 *Feed Dollar*"]["inline_keyboard"][0]], ["Done", "+1h", "Tomorrow"])
+        self.assertIsNotNone(got["🔵 *Standup*"])
 
     def test_nudge_opens_the_reminder_and_goes_with_the_title(self):
         t = ts.add_todo(self.u, "Feed Dollar", nudge="Dollar is hungry.", **self.at(0))
-        self.assertTrue(scheduler._reminder_text(t).startswith("Dollar is hungry.\n\n*Feed Dollar* · "))
+        self.assertTrue(scheduler._reminder_text(t).startswith("Dollar is hungry.\n\n🔵 *Feed Dollar* `#"))
         self.assertEqual(ts.update_todo(self.u, t["id"], priority="high")["nudge"], "Dollar is hungry.")
         self.assertIsNone(ts.update_todo(self.u, t["id"], title="Walk Dollar")["nudge"])
 
@@ -176,17 +176,17 @@ class Todos(unittest.TestCase):
             return toast.call_args[0][1], [r[0]["text"] for r in shown[-1]["inline_keyboard"]]
 
         rest = "Move the rest to tomorrow"
-        self.assertEqual(tap(f"c:x:{a}"), ("Done: TOC lectures", ["✓ TOC lectures", "○ Gym", "○ Next week", rest]))
-        self.assertEqual(tap(f"c:x:{a}")[1][0], "○ TOC lectures")
+        self.assertEqual(tap(f"c:x:{a}"), ("Done: TOC lectures", ["✓ TOC lectures", "🔵 Gym", "🔵 Next week", rest]))
+        self.assertEqual(tap(f"c:x:{a}")[1][0], "🔵 TOC lectures")
         tap(f"c:x:{a}")
-        self.assertEqual(tap("c:m:0"), ("Moved 1 to tomorrow", ["✓ TOC lectures", "○ Gym", "○ Next week"]))
+        self.assertEqual(tap("c:m:0"), ("Moved 1 to tomorrow", ["✓ TOC lectures", "🔵 Gym", "🔵 Next week"]))
         self.assertEqual(ts.get_todo(self.u, b)["due_date"], self.now.date() + timedelta(days=1))
         self.assertEqual(ts.get_todo(self.u, later)["due_date"], self.now.date() + timedelta(days=9))
 
     def test_listed_todos_are_found_in_replies(self):
-        from app.main import LISTED_TODO
+        from app.cards import listed_ids
         reply = "Two left:\n- #12 Review PR #318 (today)\n* **#7 Gym**\n1. #9 TOC\n#5 Call mom\nSee #44 too"
-        self.assertEqual(LISTED_TODO.findall(reply), ["12", "7", "9", "5"])
+        self.assertEqual(listed_ids(reply), [12, 7, 9, 5])
 
     def test_evening_check_only_when_something_is_open(self):
         def run():
