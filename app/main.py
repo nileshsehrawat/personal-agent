@@ -288,11 +288,17 @@ async def telegram_webhook(
 
 # --- CRON ---
 @app.api_route("/cron/tick", methods=["GET", "POST"])
-def cron_tick(background_tasks: BackgroundTasks, x_cron_secret: Optional[str] = Header(None)):
+def cron_tick(request: Request, background_tasks: BackgroundTasks, x_cron_secret: Optional[str] = Header(None)):
     """Called every 10 minutes by an external cron service. Sends due reminders and scheduled messages."""
     if not CRON_SECRET:
         raise HTTPException(status_code=503, detail="Cron disabled: CRON_SECRET not configured")
-    if not x_cron_secret or not secrets.compare_digest(x_cron_secret, CRON_SECRET):
+    if not x_cron_secret or not secrets.compare_digest(x_cron_secret.strip(), CRON_SECRET):
+        # Header names only, never values, to debug cron services that drop or rename the header
+        logger.warning(
+            f"Cron auth failed from {request.client.host if request.client else '?'}: "
+            f"x-cron-secret {'missing' if x_cron_secret is None else f'present, length {len(x_cron_secret)}'}; "
+            f"headers received: {sorted(request.headers.keys())}"
+        )
         raise HTTPException(status_code=401, detail="Invalid cron secret")
     background_tasks.add_task(scheduler.tick)
     return {"ok": True}
