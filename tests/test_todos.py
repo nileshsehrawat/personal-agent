@@ -115,7 +115,7 @@ class Todos(unittest.TestCase):
         got = {t.split("\n")[0]: m for t, m in sent}
         self.assertEqual(len(sent), 2)
         self.assertEqual([b["text"] for b in got["*Feed Dollar*"]["inline_keyboard"][0]], ["Done", "+1h", "Tomorrow"])
-        self.assertIsNone(got["*Standup*"])
+        self.assertIsNotNone(got["*Standup*"])
 
     def test_nudge_opens_the_reminder_and_goes_with_the_title(self):
         t = ts.add_todo(self.u, "Feed Dollar", nudge="Dollar is hungry.", **self.at(0))
@@ -147,6 +147,60 @@ class Todos(unittest.TestCase):
         self.assertTrue(sent[0][0].startswith("Bowl time."))
         self.assertEqual(sent[0][1]["inline_keyboard"][0][0]["callback_data"], f"t:d:{old['id']}")
         self.assertEqual(len(ts.find_todos(self.u)), 1)
+
+    def test_reminder_reuses_the_untimed_todo(self):
+        gym = ts.add_todo(self.u, "Hit the gym", due_date=str(self.now.date()))
+        ts.add_todo(self.u, "Finish TOC lectures", due_date=str(self.now.date()))
+        t = ts.add_todo(self.u, "Go to the gym", due_date=str(self.now.date()), due_time="23:59")
+        self.assertEqual((t["id"], str(t["due_time"]), t["remind_before"]), (gym["id"], "23:59:00", 0))
+        self.assertNotEqual(ts.add_todo(self.u, "Pay gym fees", due_date=str(self.now.date()), due_time="23:58")["id"], gym["id"])
+        self.assertEqual(len(ts.find_todos(self.u)), 3)
+
+    def test_past_time_is_not_saved(self):
+        from app.agent.executor import execute_tool
+        self.assertFalse(execute_tool("add_todo", {"title": "x", **self.at(-60)}, user_id=self.u)["success"])
+        self.assertTrue(execute_tool("add_todo", {"title": "x", **self.at(1)}, user_id=self.u)["success"])
+
+    def test_checklist_taps(self):
+        from app import main
+        today = str(self.now.date())
+        a, b = (ts.add_todo(self.u, x, due_date=today)["id"] for x in ("TOC lectures", "Gym"))
+        later = ts.add_todo(self.u, "Next week", due_date=str(self.now.date() + timedelta(days=9)))["id"]
+        shown = [main._checklist(self.u, [a, b, later])]
+
+        def tap(data):
+            with patch.object(main, "answer_callback") as toast, \
+                 patch.object(main, "edit_buttons", lambda c, m, markup: shown.append(markup)):
+                main.process_callback({"id": "1", "data": data, "message": {
+                    "chat": {"id": Todos.chat}, "message_id": 1, "reply_markup": shown[-1]}})
+            return toast.call_args[0][1], [r[0]["text"] for r in shown[-1]["inline_keyboard"]]
+
+        rest = "Move the rest to tomorrow"
+        self.assertEqual(tap(f"c:x:{a}"), ("Done: TOC lectures", ["✓ TOC lectures", "○ Gym", "○ Next week", rest]))
+        self.assertEqual(tap(f"c:x:{a}")[1][0], "○ TOC lectures")
+        tap(f"c:x:{a}")
+        self.assertEqual(tap("c:m:0"), ("Moved 1 to tomorrow", ["✓ TOC lectures", "○ Gym", "○ Next week"]))
+        self.assertEqual(ts.get_todo(self.u, b)["due_date"], self.now.date() + timedelta(days=1))
+        self.assertEqual(ts.get_todo(self.u, later)["due_date"], self.now.date() + timedelta(days=9))
+
+    def test_listed_todos_are_found_in_replies(self):
+        from app.main import LISTED_TODO
+        reply = "Two left:\n- #12 Review PR #318 (today)\n* **#7 Gym**\n1. #9 TOC\n#5 Call mom\nSee #44 too"
+        self.assertEqual(LISTED_TODO.findall(reply), ["12", "7", "9", "5"])
+
+    def test_evening_check_only_when_something_is_open(self):
+        def run():
+            s = ss.add_schedule(self.u, "Evening", (self.now - timedelta(minutes=1)).strftime("%H:%M"), "Still open.", checklist=True)
+            conn = get_connection()
+            conn.cursor().execute("UPDATE schedules SET last_run_on = NULL WHERE id = %s", (s["id"],))
+            conn.commit(); conn.close()
+            with patch.object(scheduler, "send_message", return_value=True) as send, \
+                 patch.object(scheduler, "run_agent", side_effect=AssertionError("no AI call expected")):
+                scheduler.run_due_schedules()
+            return send.call_count
+        self.assertEqual(run(), 0)
+        ts.add_todo(self.u, "TOC", due_date=str(self.now.date()))
+        self.assertEqual(run(), 1)
 
 
 if __name__ == "__main__":

@@ -1,4 +1,5 @@
 import logging
+from datetime import date
 from typing import Any, Dict, List, Optional
 
 import requests
@@ -56,16 +57,30 @@ def edit_buttons(chat_id, message_id: int, reply_markup: Optional[Dict[str, Any]
     })
 
 
-def todo_keyboard(todos: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-    """One row per todo: Done, +1h, Tomorrow. callback_data is 't:<action>:<id>' (max 64 bytes)."""
+def todo_keyboard(todo: Dict[str, Any]) -> Dict[str, Any]:
+    """Buttons for one reminder. callback_data is 't:<action>:<id>'."""
+    return {"inline_keyboard": [[
+        {"text": "Done", "callback_data": f"t:d:{todo['id']}"},
+        {"text": "+1h", "callback_data": f"t:h:{todo['id']}"},
+        {"text": "Tomorrow", "callback_data": f"t:t:{todo['id']}"},
+    ]]}
+
+
+def checklist_keyboard(todos: List[Dict[str, Any]], today: date) -> Optional[Dict[str, Any]]:
+    """One button per todo. A tap completes it, another tap reopens it. The last button moves what is left."""
     if not todos:
         return None
-    rows = []
-    for t in todos:
-        title = t["title"] if len(t["title"]) <= 22 else t["title"][:21] + "…"
-        rows.append([
-            {"text": "Done" if len(todos) == 1 else f"Done: {title}", "callback_data": f"t:d:{t['id']}"},
-            {"text": "+1h", "callback_data": f"t:h:{t['id']}"},
-            {"text": "Tomorrow", "callback_data": f"t:t:{t['id']}"},
-        ])
+    rows = [[{"text": ("✓ " if t["status"] == "done" else "○ ") + t["title"][:60], "callback_data": f"c:x:{t['id']}"}]
+            for t in todos]
+    if any(is_left_today(t, today) for t in todos):
+        rows.append([{"text": "Move the rest to tomorrow", "callback_data": "c:m:0"}])
     return {"inline_keyboard": rows}
+
+
+def is_left_today(todo: Dict[str, Any], today: date) -> bool:
+    return todo["status"] in ("todo", "doing") and bool(todo["due_date"]) and todo["due_date"] <= today
+
+
+def checklist_ids(markup: Optional[Dict[str, Any]]) -> List[int]:
+    data = [b.get("callback_data", "") for row in (markup or {}).get("inline_keyboard", []) for b in row]
+    return [int(d[4:]) for d in data if d.startswith("c:x:")]

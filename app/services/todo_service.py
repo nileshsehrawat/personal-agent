@@ -4,6 +4,7 @@ Priority is stored as 1-4 so it sorts; the labels below are what users and the m
 Area and project are free text. New values are matched case-insensitively against the
 user's existing ones, so "work" reuses "Work" instead of creating a second area.
 """
+import re
 from datetime import date, datetime, time, timedelta
 from typing import Any, Dict, List, Optional
 
@@ -63,6 +64,21 @@ def _lead(d: Optional[date], t: Optional[time], minutes: int, now: datetime) -> 
     if d and t and datetime.combine(d, t) - timedelta(minutes=lead) <= now:
         return 0
     return lead
+
+
+def is_past(due_date, due_time) -> bool:
+    """True for a full date and time more than 5 minutes ago, when a reminder would make no sense."""
+    d, t = _parse_date(due_date), _parse_time(due_time)
+    return bool(d and t) and datetime.combine(d, t) < now_local() - timedelta(minutes=5)
+
+
+_FILLER = {"a", "an", "the", "my", "to", "for", "at", "and", "go", "going", "hit", "do", "doing", "get", "start",
+           "finish", "complete", "all", "of", "some"}
+
+
+def _key_words(title: str) -> frozenset:
+    """The words that identify a todo: 'Hit the gym' and 'Go to the gym' are both {'gym'}."""
+    return frozenset(re.findall(r"[^\W_]+", title.lower())) - _FILLER
 
 
 def week_end(today: date) -> date:
@@ -314,6 +330,19 @@ def add_todo(
     if existing:
         conn.close()
         return existing
+    # "Hit the gym" today, then "remind me about going to the gym at 6:30": one todo, now with a time
+    if t:
+        cursor.execute(
+            """SELECT * FROM todos WHERE user_id = %s AND status IN ('todo', 'doing') AND due_time IS NULL
+               AND (due_date IS NULL OR due_date = %s) ORDER BY id""",
+            (user_id, d),
+        )
+        words = _key_words(title)
+        same = next((r for r in cursor.fetchall() if words and _key_words(r["title"]) == words), None)
+        if same:
+            conn.close()
+            return update_todo(user_id, same["id"], due_date=d, due_time=t, remind_before=remind_before,
+                               nudge=nudge, kind=kind, append_note=notes, priority=priority)
     cursor.execute(
         """INSERT INTO todos (user_id, title, notes, area, project, priority, due_date, due_time, kind, tags,
                               remind_before, nudge, created_at, updated_at)
@@ -406,6 +435,11 @@ def repeat_todo(user_id: int, title: str, at: time, nudge: Optional[str] = None)
 
 def complete_todo(user_id: int, todo_id: int) -> Optional[Dict[str, Any]]:
     return update_todo(user_id, todo_id, status="done")
+
+
+def toggle_done(user_id: int, todo_id: int) -> Optional[Dict[str, Any]]:
+    todo = get_todo(user_id, todo_id)
+    return todo and update_todo(user_id, todo_id, status="todo" if todo["status"] == "done" else "done")
 
 
 def snooze_todo(user_id: int, todo_id: int, hours: int = 0, days: int = 0) -> Optional[Dict[str, Any]]:

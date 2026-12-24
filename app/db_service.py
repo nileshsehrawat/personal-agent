@@ -178,7 +178,11 @@ def init_db():
         UPDATE users u SET digested_id =
             COALESCE((SELECT max(id) FROM chat_history c WHERE c.user_id = u.id), 0);
     """)
+    # checklist: send today's open todos as a tap-to-complete list, without an AI call
+    _run_migration(conn, "schedules_checklist_v1",
+                   "ALTER TABLE schedules ADD COLUMN IF NOT EXISTS checklist BOOLEAN NOT NULL DEFAULT FALSE")
     _run_migration(conn, "default_schedules_v1", _seed_existing_users)
+    _run_migration(conn, "evening_check_v1", _add_evening_check)
     # Events become todos with kind 'event', so there is one list to search and remind from.
     # remind_before is minutes before the due time; tags are free text.
     _run_migration(conn, "todos_v2_events_tags", """
@@ -201,6 +205,13 @@ def _seed_existing_users(cursor):
     cursor.execute("SELECT id FROM users WHERE id NOT IN (SELECT user_id FROM schedules)")
     for (user_id,) in cursor.fetchall():
         seed_defaults(user_id)
+
+
+def _add_evening_check(cursor):
+    from app.services.schedule_service import EVENING_CHECK, add_schedule
+    cursor.execute("SELECT id FROM users WHERE id NOT IN (SELECT user_id FROM schedules WHERE checklist)")
+    for (user_id,) in cursor.fetchall():
+        add_schedule(user_id, **EVENING_CHECK)
 
 
 def _run_migration(conn, name, step):

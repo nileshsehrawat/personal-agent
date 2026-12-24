@@ -9,11 +9,21 @@ from app.config import now_local
 from app.db_service import get_connection
 
 DAY_NAMES = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
-EDITABLE_FIELDS = {"name", "time_of_day", "days", "instruction", "todo_buttons", "enabled", "todo_title"}
+EDITABLE_FIELDS = {"name", "time_of_day", "days", "instruction", "todo_buttons", "enabled", "todo_title", "checklist"}
 # A schedule missed by more than this (server asleep, outage) is skipped for the day.
 MAX_LATE = timedelta(hours=3)
 
+# Catches todos with no time, which get no reminder of their own. Sent only if something is still open.
+EVENING_CHECK = {
+    "name": "Evening check",
+    "time_of_day": "21:00",
+    "days": "daily",
+    "instruction": "Still open today. Tap whatever you got done.",
+    "checklist": True,
+}
+
 DEFAULT_SCHEDULES = [
+    EVENING_CHECK,
     {
         "name": "Morning brief",
         "time_of_day": "09:00",
@@ -72,6 +82,7 @@ def to_public(s: Dict[str, Any]) -> Dict[str, Any]:
         "instruction": s["instruction"],
         "todo_buttons": s["todo_buttons"],
         "todo_title": s["todo_title"],
+        "checklist": s["checklist"],
         "enabled": s["enabled"],
     }
 
@@ -87,7 +98,7 @@ def list_schedules(user_id: int) -> List[Dict[str, Any]]:
 
 def add_schedule(user_id: int, name: str, time_of_day: str, instruction: str,
                  days: str = "daily", todo_buttons: bool = False,
-                 todo_title: Optional[str] = None) -> Dict[str, Any]:
+                 todo_title: Optional[str] = None, checklist: bool = False) -> Dict[str, Any]:
     conn = get_connection()
     cursor = conn.cursor(cursor_factory=RealDictCursor)
     t = _parse_time(time_of_day)
@@ -95,9 +106,9 @@ def add_schedule(user_id: int, name: str, time_of_day: str, instruction: str,
     # Created after today's time has passed: start tomorrow instead of firing at once.
     last_run = now.date() if t <= now.time() else None
     cursor.execute(
-        """INSERT INTO schedules (user_id, name, time_of_day, days, instruction, todo_buttons, last_run_on, todo_title)
-           VALUES (%s, %s, %s, %s, %s, %s, %s, %s) RETURNING *""",
-        (user_id, name, t, normalize_days(days), instruction, todo_buttons, last_run, todo_title or None),
+        """INSERT INTO schedules (user_id, name, time_of_day, days, instruction, todo_buttons, last_run_on, todo_title, checklist)
+           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING *""",
+        (user_id, name, t, normalize_days(days), instruction, todo_buttons, last_run, todo_title or None, checklist),
     )
     row = cursor.fetchone()
     conn.commit()
@@ -148,7 +159,7 @@ def delete_schedule(user_id: int, schedule_id: int) -> bool:
 
 def seed_defaults(user_id: int) -> None:
     for s in DEFAULT_SCHEDULES:
-        add_schedule(user_id, s["name"], s["time_of_day"], s["instruction"], s["days"], s["todo_buttons"])
+        add_schedule(user_id, **s)
 
 
 def claim_due_schedules() -> List[Dict[str, Any]]:

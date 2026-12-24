@@ -1,13 +1,16 @@
 import logging
 import os
+import re
 import secrets
 from fastapi import APIRouter, BackgroundTasks, Depends, FastAPI, Header, HTTPException, Request
 from typing import Optional
 
-from app.config import ALLOWED_CHAT_IDS, API_KEY, CRON_SECRET, TELEGRAM_WEBHOOK_SECRET
+from app.config import ALLOWED_CHAT_IDS, API_KEY, CRON_SECRET, TELEGRAM_WEBHOOK_SECRET, now_local
 
 from app.llm_service import ask_llm
-from app.telegram_service import answer_callback, edit_buttons, send_message, send_typing
+from app.telegram_service import (
+    answer_callback, checklist_ids, checklist_keyboard, edit_buttons, is_left_today, send_message, send_typing
+)
 from app import scheduler
 from app.db_service import init_db
 from app.agent import run_agent
@@ -170,9 +173,33 @@ def handle_command(command_text: str, user_id: int, username: str):
     return None
 
 # --- TELEGRAM WEBHOOK ---
+MAX_CHECKLIST = 10
+# A list line such as '- #12 Fix login' or '#12 Fix login'. Any reply that lists open todos gets a checklist under it.
+LISTED_TODO = re.compile(r"^\s*(?:(?:[-•*]|\d+[.)])\s*)?[*_`]*#(\d{1,9})\b", re.M)
+
 @app.get("/webhook")
 def webhook_info():
     return {"message": "Telegram Webhook is active and waiting for POST requests."}
+
+def _checklist(user_id: int, ids, open_only: bool = False):
+    """Checklist buttons for these todos as they are now. Events are left out, they end by themselves."""
+    todos = [todo_service.get_todo(user_id, i) for i in list(dict.fromkeys(ids))[:MAX_CHECKLIST]]
+    todos = [t for t in todos if t and t["kind"] == "task" and not (open_only and t["status"] == "done")]
+    return checklist_keyboard(todos, now_local().date())
+
+
+def _checklist_tap(user_id: int, action: str, todo_id: int, ids) -> str:
+    if action == "x":
+        todo = todo_service.toggle_done(user_id, todo_id)
+        if not todo:
+            return "Todo not found"
+        return f"{'Done' if todo['status'] == 'done' else 'Reopened'}: {todo['title']}"
+    today = now_local().date()
+    left = [t for t in (todo_service.get_todo(user_id, i) for i in ids) if t and is_left_today(t, today)]
+    for t in left:
+        todo_service.snooze_todo(user_id, t["id"], days=1)
+    return f"Moved {len(left)} to tomorrow"
+
 
 def process_message(chat_id: int, username: str, message_text: str):
     """Runs in the background so the webhook returns to Telegram at once."""
@@ -182,12 +209,15 @@ def process_message(chat_id: int, username: str, message_text: str):
         if message_text.startswith("/"):
             response = handle_command(message_text, user_id, username)
             if response:
-                send_message(chat_id, response)
+                ids = [t["id"] for t in todo_service.find_todos(user_id)] if message_text.split()[0] in ("/todos", "/tasks", "/today") else []
+                send_message(chat_id, response, reply_markup=_checklist(user_id, ids, open_only=True))
                 return
 
         # Everything else goes to the agent, which decides whether to chat or call tools
         send_typing(chat_id)
-        send_message(chat_id, run_agent(message_text, user_id))
+        reply = run_agent(message_text, user_id)
+        ids = [int(i) for i in LISTED_TODO.findall(reply)]
+        send_message(chat_id, reply, reply_markup=_checklist(user_id, ids, open_only=True))
         scheduler.arm()  # the message may have added a reminder due soon
         digest_chat(user_id)
     except Exception:
@@ -196,14 +226,14 @@ def process_message(chat_id: int, username: str, message_text: str):
 
 
 def process_callback(callback: dict):
-    """Handles a tap on a todo button: t:d (done), t:h (+1 hour), t:t (tomorrow)."""
+    """Handles a button tap. Reminders: t:d (done), t:h (+1 hour), t:t (tomorrow). Checklists: c:x (toggle), c:m (move the rest)."""
     callback_id = callback["id"]
     msg = callback.get("message", {})
     chat_id = msg.get("chat", {}).get("id")
     try:
         kind, action, raw_id = callback.get("data", "").split(":")
         todo_id = int(raw_id)
-        if kind != "t":
+        if kind not in ("t", "c"):
             raise ValueError
     except ValueError:
         answer_callback(callback_id, "Unknown button")
@@ -214,6 +244,12 @@ def process_callback(callback: dict):
             answer_callback(callback_id, "Unknown user")
             return
         user_id = user[0]
+        if kind == "c":
+            ids = checklist_ids(msg.get("reply_markup"))
+            answer_callback(callback_id, _checklist_tap(user_id, action, todo_id, ids))
+            edit_buttons(chat_id, msg["message_id"], _checklist(user_id, ids))
+            scheduler.arm()
+            return
         if action == "d":
             todo = todo_service.complete_todo(user_id, todo_id)
             note = f"Done: {todo['title']}" if todo else "Todo not found"

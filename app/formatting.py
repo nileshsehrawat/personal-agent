@@ -5,7 +5,7 @@ import re
 _TICKS = re.compile(r"[✅☑✔]\ufe0f?[ \t]*")
 # Stock closing lines the smaller models add whatever the prompt says
 _CLOSER = re.compile(
-    r"(?:^|(?<=[.!?])\s+|\n+)(?:(?:just |please )?(?:let me know if|feel free to)|(?:is there )?anything else)\b[^.!?\n]*[.!?]?\s*$", re.I)
+    r"(?:^|(?<=[.!?])\s+|\n+)(?:(?:just |please )?(?:let me know (?:if|when|once)|feel free to)|(?:is there )?anything else)\b[^.!?\n]*[.!?]?\s*$", re.I)
 _CODE = re.compile(r"```(?:\w+\n)?(.*?)```|`([^`\n]+)`", re.S)
 _BOLD = re.compile(r"\*\*(\S(?:[^\n]*?\S)?)\*\*|(?<![\w*])\*(\S(?:[^*\n]*?\S)?)\*(?![\w*])")
 _ITALIC = re.compile(r"(?<![\w/._])_([^\s_](?:[^_\n]*[^\s_])?)_(?![\w/_])")
