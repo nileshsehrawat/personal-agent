@@ -18,9 +18,11 @@ def _post(method, payload):
         return None
 
 
-def send_message(chat_id, text, reply_markup: Optional[Dict[str, Any]] = None):
+def send_message(chat_id, text, reply_markup: Optional[Dict[str, Any]] = None) -> bool:
     """Sends the model's light Markdown as Telegram HTML, split to fit the length limit.
-    Falls back to plain text if Telegram rejects the HTML. Buttons go on the last part."""
+    Falls back to plain text if Telegram rejects the HTML. Buttons go on the last part.
+    Returns False if any part was not delivered."""
+    delivered = True
     parts = split_text(text or "(empty response)")
     for n, part in enumerate(parts):
         payload = {"chat_id": chat_id, "text": to_html(part), "parse_mode": "HTML"}
@@ -33,6 +35,8 @@ def send_message(chat_id, text, reply_markup: Optional[Dict[str, Any]] = None):
             resp = _post("sendMessage", payload)
         if resp is not None and not resp.ok:
             logger.error(f"sendMessage error {resp.status_code}: {resp.text}")
+        delivered = delivered and resp is not None and resp.ok
+    return delivered
 
 
 def send_typing(chat_id):

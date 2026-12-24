@@ -22,26 +22,41 @@ _timer: Optional[threading.Timer] = None
 _timer_lock = threading.Lock()
 
 
-def send_due_reminders() -> int:
-    sent = 0
-    for todo in todo_service.due_for_reminder():
-        if not todo_service.claim_reminder(todo["id"]):
-            continue
+def _reminder_text(todo) -> str:
+    when = todo["due_time"].strftime("%H:%M")
+    if todo["nudge"]:
+        text = f"{todo['nudge']}\n\n*{todo['title']}* · {when}"
+    else:
         where = todo["area"] + (f"/{todo['project']}" if todo["project"] else "")
-        text = f"*{todo['title']}*\n{todo['due_time'].strftime('%H:%M')} · {where}"
-        if todo["notes"]:
-            text += f"\n{todo['notes'][:500]}"
-        # An event happens on its own, so there is nothing to tick off
-        markup = todo_keyboard([todo]) if todo["kind"] == "task" else None
-        send_message(todo["telegram_id"], text, reply_markup=markup)
-        sent += 1
-    return sent
+        text = f"*{todo['title']}*\n{when} · {where}"
+    return text + (f"\n{todo['notes'][:500]}" if todo["notes"] else "")
+
+
+def _remind(todo, chat_id) -> bool:
+    """Sends one reminder, once. If Telegram doesn't take it, the next tick tries again."""
+    if not todo_service.claim_reminder(todo["id"]):
+        return False
+    # An event happens on its own, so there is nothing to tick off
+    markup = todo_keyboard([todo]) if todo["kind"] == "task" else None
+    if send_message(chat_id, _reminder_text(todo), reply_markup=markup):
+        return True
+    logger.error(f"Reminder for todo {todo['id']} not delivered, will retry")
+    todo_service.release_reminder(todo["id"])
+    return False
+
+
+def send_due_reminders() -> int:
+    return sum(_remind(todo, todo["telegram_id"]) for todo in todo_service.due_for_reminder())
 
 
 def run_due_schedules() -> int:
     ran = 0
     for s in schedule_service.claim_due_schedules():
         try:
+            if s["todo_title"]:  # a repeating chore: no AI call needed
+                todo = todo_service.repeat_todo(s["user_id"], s["todo_title"], s["time_of_day"], s["instruction"])
+                ran += _remind(todo, s["telegram_id"])
+                continue
             text = run_agent(f"{s['name']}: {s['instruction']}", s["user_id"], scheduled=True)
             markup = todo_keyboard(todo_service.actionable_todos(s["user_id"])) if s["todo_buttons"] else None
             send_message(s["telegram_id"], text, reply_markup=markup)

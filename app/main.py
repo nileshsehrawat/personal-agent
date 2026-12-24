@@ -11,6 +11,7 @@ from app.telegram_service import answer_callback, edit_buttons, send_message, se
 from app import scheduler
 from app.db_service import init_db
 from app.agent import run_agent
+from app.agent.digest import digest_chat
 from app.services import (
     user_service,
     todo_service,
@@ -50,7 +51,8 @@ init_db()
 
 @app.get("/")
 def root():
-    return {"status": "running", "message": "Personal Agent API is active"}
+    # Render sets RENDER_GIT_COMMIT, so this shows which deploy is live
+    return {"status": "running", "message": "Personal Agent API is active", "commit": os.getenv("RENDER_GIT_COMMIT", "")[:7]}
 
 # --- COMMAND ROUTER ---
 def _todo_text(t) -> str:
@@ -67,27 +69,14 @@ def handle_command(command_text: str, user_id: int, username: str):
     if cmd == "/start":
         chat_history_service.clear_chat_history(user_id)
         return (
-            f"Hello {username}! I'm your Personal Agent.\n\n"
-            "*Commands Index:*\n"
-            "Just talk to me: \"remind me to pay rent Friday\", \"what's on my plate?\", \"done with the report\".\n\n"
-            "📅 /today - Daily overview\n\n"
-            "*Todos*\n"
-            "📝 /todos - List open todos\n"
-            "➕ /add <title>\n"
-            "✅ /done <id> - Complete\n"
-            "❌ /del <id> - Delete\n"
-            "↩️ /undo - Undo last change\n\n"
-            "*Habits*\n"
-            "🔥 /habits - List habits & streaks\n"
-            "➕ /addhabit <name>\n"
-            "🪵 /log <id> - Mark as done today\n\n"
-            "*Events*\n"
-            "📅 /events - List upcoming\n"
-            "\n"
-            "*Memories*\n"
-            "💡 /memories - List saved\n"
-            "➕ /addmemory <text>\n"
-            "🗑️ /delmemory <id>"
+            f"Hey {username}, I'm Ghost. Just text me like you'd text a person: \"remind me to pay rent Friday\", "
+            "\"what's on my plate?\", \"done with the report\". I'll keep track and nudge you on time, "
+            "and I remember what you tell me about yourself.\n\n"
+            "Fresh chat from here. Your todos and memories are still saved.\n\n"
+            "Shortcuts that work even when the AI limit is used up:\n"
+            "/today, /todos, /add <title>, /done <id>, /del <id>, /undo\n"
+            "/habits, /addhabit <name>, /log <id>, /events\n"
+            "/memories, /addmemory <text>, /delmemory <id>"
         )
 
     if cmd == "/today":
@@ -170,8 +159,12 @@ def handle_command(command_text: str, user_id: int, username: str):
     if cmd == "/delmemory":
         if not args: return "Usage: /delmemory <id>"
         try:
-            success = memory_service.delete_memory(user_id, int(args))
-            return "🗑️ Memory removed." if success else "❌ Memory not found."
+            memory = next((m for m in memory_service.list_memories(user_id) if m[0] == int(args)), None)
+            if not memory: return "Memory not found."
+            memory_service.delete_memory(user_id, memory[0])
+            # Commands aren't in the chat history. Without this the digest could learn the fact again.
+            chat_history_service.add_chat_message(user_id, "user", f"Forget this about me: {memory[2]}")
+            return f"Forgotten: {memory[2]}"
         except ValueError: return "Please provide a valid numeric ID."
 
     return None
@@ -196,6 +189,7 @@ def process_message(chat_id: int, username: str, message_text: str):
         send_typing(chat_id)
         send_message(chat_id, run_agent(message_text, user_id))
         scheduler.arm()  # the message may have added a reminder due soon
+        digest_chat(user_id)
     except Exception:
         logger.exception("Error processing Telegram message")
         send_message(chat_id, "Something went wrong on my side. Try again in a moment.")

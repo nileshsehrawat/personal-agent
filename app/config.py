@@ -16,6 +16,9 @@ LLM_FALLBACK_MODELS = [
     m.strip() for m in os.getenv("LLM_FALLBACK_MODELS", "qwen/qwen3.8-27b,openai/gpt-oss-20b").split(",") if m.strip()
 ]
 
+# Summarises chats and picks up facts in the background. Kept off LLM_MODEL to save its daily quota for chat.
+LLM_DIGEST_MODEL = os.getenv("LLM_DIGEST_MODEL", "openai/gpt-oss-20b")
+
 # Telegram sends this in X-Telegram-Bot-Api-Secret-Token. Set it with setWebhook's secret_token.
 TELEGRAM_WEBHOOK_SECRET = os.getenv("TELEGRAM_WEBHOOK_SECRET")
 

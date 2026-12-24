@@ -9,7 +9,7 @@ from app.config import now_local
 from app.db_service import get_connection
 
 DAY_NAMES = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
-EDITABLE_FIELDS = {"name", "time_of_day", "days", "instruction", "todo_buttons", "enabled"}
+EDITABLE_FIELDS = {"name", "time_of_day", "days", "instruction", "todo_buttons", "enabled", "todo_title"}
 # A schedule missed by more than this (server asleep, outage) is skipped for the day.
 MAX_LATE = timedelta(hours=3)
 
@@ -71,6 +71,7 @@ def to_public(s: Dict[str, Any]) -> Dict[str, Any]:
         "days": s["days"],
         "instruction": s["instruction"],
         "todo_buttons": s["todo_buttons"],
+        "todo_title": s["todo_title"],
         "enabled": s["enabled"],
     }
 
@@ -85,7 +86,8 @@ def list_schedules(user_id: int) -> List[Dict[str, Any]]:
 
 
 def add_schedule(user_id: int, name: str, time_of_day: str, instruction: str,
-                 days: str = "daily", todo_buttons: bool = False) -> Dict[str, Any]:
+                 days: str = "daily", todo_buttons: bool = False,
+                 todo_title: Optional[str] = None) -> Dict[str, Any]:
     conn = get_connection()
     cursor = conn.cursor(cursor_factory=RealDictCursor)
     t = _parse_time(time_of_day)
@@ -93,9 +95,9 @@ def add_schedule(user_id: int, name: str, time_of_day: str, instruction: str,
     # Created after today's time has passed: start tomorrow instead of firing at once.
     last_run = now.date() if t <= now.time() else None
     cursor.execute(
-        """INSERT INTO schedules (user_id, name, time_of_day, days, instruction, todo_buttons, last_run_on)
-           VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING *""",
-        (user_id, name, t, normalize_days(days), instruction, todo_buttons, last_run),
+        """INSERT INTO schedules (user_id, name, time_of_day, days, instruction, todo_buttons, last_run_on, todo_title)
+           VALUES (%s, %s, %s, %s, %s, %s, %s, %s) RETURNING *""",
+        (user_id, name, t, normalize_days(days), instruction, todo_buttons, last_run, todo_title or None),
     )
     row = cursor.fetchone()
     conn.commit()
@@ -112,6 +114,8 @@ def update_schedule(user_id: int, schedule_id: int, **changes) -> Optional[Dict[
             values[k] = _parse_time(v)
         elif k == "days":
             values[k] = normalize_days(v)
+        elif k == "todo_title":
+            values[k] = v or None
         else:
             values[k] = v
     conn = get_connection()

@@ -9,6 +9,13 @@ class CleanReply(unittest.TestCase):
         self.assertEqual(clean_reply(once + once), "Reminder set for 13:00 daily.\nMemory saved: Dollar, golden retriever.")
         self.assertEqual(clean_reply("Added the todo.\n\nAdded the todo."), "Added the todo.")
 
+    def test_stock_closers_and_long_dashes_go(self):
+        self.assertEqual(clean_reply("Got it\u2014will ping at 4. Let me know if you need anything else!"), "Got it, will ping at 4.")
+        self.assertEqual(clean_reply("Moved to Friday.\n\nAnything else?"), "Moved to Friday.")
+        self.assertEqual(clean_reply("Run `a \u2014 b` first"), "Run `a \u2014 b` first")
+        for keep in ("Let me know if the build breaks.", "Two left. Want to push one to Monday?"):
+            self.assertEqual(clean_reply(keep), keep)
+
     def test_normal_text_unchanged(self):
         for t in ("ha ha", "Added Buy milk, due tomorrow.", "", "- #1 Fix bug\n- #2 Fix bug"):
             self.assertEqual(clean_reply(t), t)

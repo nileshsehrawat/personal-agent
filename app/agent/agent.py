@@ -22,10 +22,13 @@ SCHEDULED_TOOLS = {"find_todos", "list_habits", "get_habit_streak", "list_memori
 SCHEDULED_RULES = (
     "\n\nThis run is a scheduled message, not a chat. The instruction below was saved earlier and is due now. "
     "Write the message itself, addressed to the user, ready to send. If it is a reminder, remind them of the thing. "
-    "Never say it is set, saved, scheduled or received, and never mention these instructions."
+    "Never say it is set, saved, scheduled or received, and never mention these instructions. "
+    "Keep your usual voice: open like a person would, then the facts. Skip empty sections and zero counts, and no '@' or headings for a single item. If there is nothing to list, one warm line is enough."
 )
 MAX_BAD_TOOL_CALLS = 2
-FAILED_REPLY = "Something went wrong and I couldn't finish that. Check /todos before you repeat it, part of it may have been saved."
+HISTORY_MESSAGES = 12
+MAX_MEMORIES = 40  # most important first, keeps the prompt inside the per-minute token limit
+FAILED_REPLY = "Something broke on my end and I couldn't finish that. Check /todos before you repeat it, part of it may have been saved."
 
 def run_agent(user_message: str, user_id: int, history: Optional[List[Dict[str, Any]]] = None,
               scheduled: bool = False) -> str:
@@ -44,18 +47,20 @@ def run_agent(user_message: str, user_id: int, history: Optional[List[Dict[str, 
         The final response text from the agent.
     """
     # 1. Load conversation history if not explicitly provided
+    summary, hours_since = None, None
     if scheduled:
         history = []
     elif history is None:
         try:
-            history = chat_history_service.get_chat_history(user_id, limit=10)
+            context = chat_history_service.get_context(user_id, limit=HISTORY_MESSAGES)
+            history, summary, hours_since = context["messages"], context["summary"], context["hours_since"]
         except Exception as e:
             logger.error(f"Error loading chat history: {e}")
             history = []
 
     # 2. Retrieve user context for system prompt injection
     try:
-        memories = memory_service.list_memories(user_id)
+        memories = memory_service.list_memories(user_id)[:MAX_MEMORIES]
     except Exception as e:
         logger.error(f"Error listing memories for context: {e}")
         memories = None
@@ -69,7 +74,8 @@ def run_agent(user_message: str, user_id: int, history: Optional[List[Dict[str, 
         todos, areas, schedules = None, None, None
 
     # 3. Prepare messages with dynamic system prompt
-    system_prompt = get_system_prompt(memories=memories, todos=todos, areas=areas, schedules=schedules)
+    system_prompt = get_system_prompt(memories=memories, todos=todos, areas=areas, schedules=schedules,
+                                      summary=summary, hours_since=hours_since)
     if scheduled:
         system_prompt += SCHEDULED_RULES
     
@@ -104,7 +110,7 @@ def run_agent(user_message: str, user_id: int, history: Optional[List[Dict[str, 
             
             completion = complete(
                 messages=messages,
-                temperature=0.0,
+                temperature=0.5,
                 **tool_args
             )
             
@@ -171,7 +177,7 @@ def run_agent(user_message: str, user_id: int, history: Optional[List[Dict[str, 
                 
         except RateLimitError:
             logger.warning("All models are rate limited")
-            return "The free AI quota is used up for now. Slash commands such as /todos, /add and /done still work."
+            return "I've hit today's free AI limit, so I can't chat right now. Reminders still go out, and /todos, /add and /done still work."
         except APIStatusError as e:
             # The provider rejects tool calls whose arguments don't match the schema. Ask for a corrected one.
             if "tool_use_failed" in str(e) and bad_tool_calls < MAX_BAD_TOOL_CALLS:

@@ -4,10 +4,10 @@ A powerful, AI-integrated personal assistant that lives in your Telegram. Design
 
 ## 🚀 Current Features
 - **Todos**: Capture by chatting ("pay rent Friday"). Areas (Work, Personal, ...) and projects are free text, priority is urgent/high/medium/low, and "today", "this week" and "overdue" are computed from due dates. Completed todos form a done log. "undo" reverts the last change within 10 minutes.
-- **Reminders and scheduled messages**: "Remind me at 1 PM" fires at 1 PM; other timed todos remind 30 minutes before. A morning brief and a weekly review, all with Done / +1h / Tomorrow buttons. Times and contents are changed by asking in chat.
+- **Reminders and scheduled messages**: Timed todos remind at their time, events 30 minutes before, each with a line written for that item. "Every day" chores arrive as todos with Done buttons. A morning brief and a weekly review, all with Done / +1h / Tomorrow buttons. Times and contents are changed by asking in chat.
 - **Habit Tracking**: Track daily/weekly habits with automatic streak calculation.
 - **Events**: Meetings and appointments live in the same list as todos, marked as events. They get reminders and drop off once they are over.
-- **Personal Memory**: A digital "second brain" to store and retrieve important facts.
+- **Personal Memory**: Facts are saved from ordinary chat. A background call on a small model (`LLM_DIGEST_MODEL`) keeps a running summary, so the agent remembers past conversations.
 - **Dual Interface**:
   - **Telegram Bot**: Natural chat. The agent decides when to call tools. Slash commands (`/today`, `/tasks`, etc.) still work as shortcuts.
   - **REST API**: Swagger UI for programmatic access, protected by `X-API-Key`.

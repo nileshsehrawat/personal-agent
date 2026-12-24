@@ -8,7 +8,7 @@ TEST_DB = os.getenv("TEST_DATABASE_URL")
 if TEST_DB:
     from app import scheduler
     from app.config import now_local
-    from app.db_service import init_db
+    from app.db_service import get_connection, init_db
     from app.services import schedule_service as ss, todo_service as ts, user_service
 
 
@@ -45,9 +45,10 @@ class Todos(unittest.TestCase):
 
     def test_reminder_timing(self):
         exact = ts.add_todo(self.u, "exact", remind_before=0, **self.at(20))
-        lead = ts.add_todo(self.u, "lead", **self.at(90))
-        close = ts.add_todo(self.u, "close", **self.at(10))
-        self.assertEqual((exact["remind_before"], lead["remind_before"], close["remind_before"]), (0, 30, 0))
+        plain = ts.add_todo(self.u, "plain", **self.at(90))
+        lead = ts.add_todo(self.u, "lead", kind="event", **self.at(90))
+        close = ts.add_todo(self.u, "close", kind="event", **self.at(10))
+        self.assertEqual((exact["remind_before"], plain["remind_before"], lead["remind_before"], close["remind_before"]), (0, 0, 30, 0))
         self.assertEqual(self.due(), [])
         now = ts.add_todo(self.u, "now", remind_before=0, **self.at(0))
         self.assertEqual(self.due(), [now["id"]])
@@ -108,13 +109,44 @@ class Todos(unittest.TestCase):
         sent = []
         ts.add_todo(self.u, "Feed Dollar", remind_before=0, **self.at(0))
         ts.add_todo(self.u, "Standup", kind="event", remind_before=0, **self.at(0))
-        with patch.object(scheduler, "send_message", lambda c, t, reply_markup=None: sent.append((t, reply_markup))):
+        with patch.object(scheduler, "send_message", lambda c, t, reply_markup=None: sent.append((t, reply_markup)) or True):
             scheduler.send_due_reminders()
             scheduler.send_due_reminders()
         got = {t.split("\n")[0]: m for t, m in sent}
         self.assertEqual(len(sent), 2)
         self.assertEqual([b["text"] for b in got["*Feed Dollar*"]["inline_keyboard"][0]], ["Done", "+1h", "Tomorrow"])
         self.assertIsNone(got["*Standup*"])
+
+    def test_nudge_opens_the_reminder_and_goes_with_the_title(self):
+        t = ts.add_todo(self.u, "Feed Dollar", nudge="Dollar is hungry.", **self.at(0))
+        self.assertTrue(scheduler._reminder_text(t).startswith("Dollar is hungry.\n\n*Feed Dollar* · "))
+        self.assertEqual(ts.update_todo(self.u, t["id"], priority="high")["nudge"], "Dollar is hungry.")
+        self.assertIsNone(ts.update_todo(self.u, t["id"], title="Walk Dollar")["nudge"])
+
+    def test_failed_send_is_retried(self):
+        t = ts.add_todo(self.u, "x", remind_before=0, **self.at(0))
+        with patch.object(scheduler, "send_message", return_value=False):
+            self.assertEqual(scheduler.send_due_reminders(), 0)
+        self.assertEqual(self.due(), [t["id"]])
+        with patch.object(scheduler, "send_message", return_value=True):
+            self.assertEqual((scheduler.send_due_reminders(), scheduler.send_due_reminders()), (1, 0))
+
+    def test_repeating_chore_sends_buttons_without_ai(self):
+        past = self.now - timedelta(minutes=1)
+        s = ss.add_schedule(self.u, "Dollar", past.strftime("%H:%M"), "Bowl time.", todo_title="Feed Dollar")
+        old = ts.add_todo(self.u, "feed dollar", due_date=str(self.now.date() - timedelta(days=1)))
+        conn = get_connection()
+        conn.cursor().execute("UPDATE schedules SET last_run_on = NULL WHERE id = %s", (s["id"],))
+        conn.commit(); conn.close()
+        sent = []
+        with patch.object(scheduler, "send_message", lambda c, t, reply_markup=None: sent.append((t, reply_markup)) or True), \
+             patch.object(scheduler, "run_agent", side_effect=AssertionError("no AI call expected")):
+            scheduler.run_due_schedules()
+            scheduler.send_due_reminders()
+        self.assertEqual(len(sent), 1)
+        self.assertTrue(sent[0][0].startswith("Bowl time."))
+        self.assertEqual(sent[0][1]["inline_keyboard"][0][0]["callback_data"], f"t:d:{old['id']}")
+        self.assertEqual(len(ts.find_todos(self.u)), 1)
 
 
 if __name__ == "__main__":
