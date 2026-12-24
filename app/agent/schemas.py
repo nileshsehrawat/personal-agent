@@ -18,7 +18,8 @@ class AddTodoArgs(BaseModel):
     notes: Optional[str] = Field(None, description="Details that don't fit the title: links, error text, repro steps, commands. Copy them exactly.")
     kind: Optional[Literal["task", "event"]] = Field(None, description="task = something to do (default). event = happens at a set time: meeting, appointment, call with others.")
     tags: Optional[List[str]] = Field(None, description="Lowercase labels when they clearly apply, e.g. bug, feature, review, deploy, blocked. Reuse existing tags.")
-    remind_before: Optional[int] = Field(None, description="Minutes before due_time to remind. 0 when the user says 'remind me at/in ...'. Omit otherwise (30).")
+    remind_before: Optional[int] = Field(None, description="Minutes before due_time to remind. Omit for the default: tasks at due_time, events 30 minutes before.")
+    nudge: Optional[str] = Field(None, description="Set whenever due_time is set. The line you'll text when it's time: casual, with some personality, specific to this item, under 15 words, no clock times or dates. Not 'Time to X'. E.g. 'Dollar is giving you the eyes. Dinner time.'")
 
 class FindTodosArgs(BaseModel):
     status: Optional[Literal["open", "done", "cancelled", "all"]] = Field("open", description="open = not finished. done = completed log.")
@@ -46,6 +47,7 @@ class UpdateTodoArgs(BaseModel):
     kind: Optional[Literal["task", "event"]] = Field(None, description="Change between task and event")
     tags: Optional[List[str]] = Field(None, description="Full new list of tags")
     remind_before: Optional[int] = Field(None, description="Minutes before due_time to remind; 0 = at that time")
+    nudge: Optional[str] = Field(None, description="New reminder line; rewrite it when the title changes")
 
 class TodoIdArgs(BaseModel):
     todo_id: ItemId = Field(..., description="ID of the todo")
@@ -57,7 +59,8 @@ class UndoArgs(BaseModel):
 class AddScheduleArgs(BaseModel):
     name: str = Field(..., description="Short name, e.g. 'Timesheet reminder'")
     time_of_day: str = Field(..., description="HH:MM 24-hour, user's local time")
-    instruction: str = Field(..., description="What to send at that time, written as an instruction to yourself")
+    instruction: str = Field(..., description="What to send at that time, written as an instruction to yourself. With todo_title, write the reminder line itself: casual, short, no clock times.")
+    todo_title: Optional[str] = Field(None, description="Only for a repeating chore ('feed Dollar every day'): its title. Each run then arrives as a todo with Done buttons. Omit for briefs, reviews and check-ins.")
     days: Optional[str] = Field("daily", description="daily, weekdays, weekends, or a list like mon,wed,fri")
     todo_buttons: Optional[bool] = Field(False, description="Attach Done/+1h/Tomorrow buttons for today's todos")
 
@@ -71,6 +74,7 @@ class UpdateScheduleArgs(BaseModel):
     days: Optional[str] = Field(None, description="daily, weekdays, weekends, or mon,wed,fri")
     instruction: Optional[str] = Field(None, description="New full instruction for what the message should contain")
     todo_buttons: Optional[bool] = Field(None, description="Attach todo buttons")
+    todo_title: Optional[str] = Field(None, description="Title of the todo each run creates; empty string turns that off")
     enabled: Optional[bool] = Field(None, description="false pauses the schedule")
 
 class ScheduleIdArgs(BaseModel):
@@ -92,7 +96,7 @@ class GetHabitStreakArgs(BaseModel):
 
 # Memories Tool Arguments
 class AddMemoryArgs(BaseModel):
-    content: str = Field(..., description="The content/fact to remember about the user")
+    content: str = Field(..., description="One short fact in third person, e.g. 'Has a golden retriever named Dollar.' No todos, reminders or schedules.")
     importance: Optional[int] = Field(1, description="Importance level from 1 to 5 (default: 1)")
 
 class ListMemoriesArgs(BaseModel):

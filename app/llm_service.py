@@ -11,6 +11,8 @@ client = Groq(api_key=GROQ_API_KEY)
 
 # Longest wait for a limit to clear. The per-minute limit clears in seconds, the daily one does not.
 MAX_WAIT_SECONDS = 45
+# The last model is the weakest, so wait this long for a better one before using it
+SHORT_WAIT_SECONDS = 5
 
 
 def _retry_after(error: RateLimitError) -> float:
@@ -20,17 +22,20 @@ def _retry_after(error: RateLimitError) -> float:
         return float("inf")
 
 
-def complete(**kwargs):
+def complete(models=None, **kwargs):
     """
     Chat completion that survives Groq's free-tier limits. Each model has its own per-minute
     and daily quota, so a limited model hands over to the next one. If all are limited, waits
     up to twice for the first to clear, then raises RateLimitError.
+    Pass models to use another list.
     """
-    models = [LLM_MODEL, *LLM_FALLBACK_MODELS]
+    models = models or [LLM_MODEL, *LLM_FALLBACK_MODELS]
     limited = client.with_options(max_retries=0)
     for attempt in range(3):
         waits = {}
         for model in models:
+            if waits and model == models[-1] and attempt < 2 and min(waits.values()) <= SHORT_WAIT_SECONDS:
+                break
             try:
                 return limited.chat.completions.create(model=model, **kwargs)
             except RateLimitError as e:

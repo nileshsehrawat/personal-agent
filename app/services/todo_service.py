@@ -16,8 +16,8 @@ PRIORITY_LABELS = {1: "urgent", 2: "high", 3: "medium", 4: "low"}
 PRIORITY_VALUES = {v: k for k, v in PRIORITY_LABELS.items()}
 OPEN_STATUSES = ("todo", "doing")
 EDITABLE_FIELDS = {"title", "notes", "area", "project", "priority", "status", "due_date", "due_time",
-                   "kind", "tags", "remind_before"}
-DEFAULT_LEAD = 30  # minutes
+                   "kind", "tags", "remind_before", "nudge"}
+EVENT_LEAD = 30  # minutes. Tasks remind at their due time unless asked otherwise.
 UNDO_WINDOW = timedelta(minutes=10)
 
 
@@ -57,9 +57,9 @@ def _clean_tags(tags) -> List[str]:
     return list(dict.fromkeys(t.strip().lstrip("#").lower() for t in tags or [] if t and t.strip(" #")))
 
 
-def _lead(d: Optional[date], t: Optional[time], minutes: Optional[int], now: datetime) -> int:
+def _lead(d: Optional[date], t: Optional[time], minutes: int, now: datetime) -> int:
     """Minutes before the due time to remind. If that moment has already passed, remind at the due time."""
-    lead = DEFAULT_LEAD if minutes is None else max(0, int(minutes))
+    lead = max(0, int(minutes))
     if d and t and datetime.combine(d, t) - timedelta(minutes=lead) <= now:
         return 0
     return lead
@@ -292,6 +292,7 @@ def add_todo(
     kind: Optional[str] = None,
     tags: Optional[List[str]] = None,
     remind_before: Optional[int] = None,
+    nudge: Optional[str] = None,
 ) -> Dict[str, Any]:
     now = now_local()
     conn = get_connection()
@@ -299,6 +300,8 @@ def add_todo(
     area = _match_existing(cursor, user_id, "area", area) or "Personal"
     project = _match_existing(cursor, user_id, "project", project)
     d, t = _parse_date(due_date), _parse_time(due_time)
+    if remind_before is None:
+        remind_before = EVENT_LEAD if kind == "event" else 0
     if t and not d:
         d = now.date() if datetime.combine(now.date(), t) > now else now.date() + timedelta(days=1)
     # A model can repeat a call it already made; the same open item is returned instead of added twice
@@ -313,10 +316,10 @@ def add_todo(
         return existing
     cursor.execute(
         """INSERT INTO todos (user_id, title, notes, area, project, priority, due_date, due_time, kind, tags,
-                              remind_before, created_at, updated_at)
-           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING *""",
+                              remind_before, nudge, created_at, updated_at)
+           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING *""",
         (user_id, title.strip(), notes, area, project, parse_priority(priority) or 3, d, t, kind or "task",
-         _clean_tags(tags), _lead(d, t, remind_before, now), now, now),
+         _clean_tags(tags), _lead(d, t, remind_before, now), nudge or None, now, now),
     )
     row = cursor.fetchone()
     _log(cursor, user_id, row["id"], "create", None)
@@ -357,12 +360,14 @@ def update_todo(user_id: int, todo_id: int, **changes) -> Optional[Dict[str, Any
             values["completed_at"] = now if v in ("done", "cancelled") else None
         elif k == "tags":
             values[k] = _clean_tags(v)
-        elif k == "notes":
+        elif k in ("notes", "nudge"):
             values[k] = v or None
         elif k == "remind_before":
             continue  # handled below, it depends on the final due time
         else:
             values[k] = v
+    if "title" in values and "nudge" not in values:
+        values["nudge"] = None  # it was written for the old title
     if extra_note:
         current = values.get("notes", before["notes"])
         values["notes"] = f"{current}\n{extra_note}" if current else extra_note
@@ -388,6 +393,15 @@ def update_todo(user_id: int, todo_id: int, **changes) -> Optional[Dict[str, Any
     conn.commit()
     conn.close()
     return row
+
+
+def repeat_todo(user_id: int, title: str, at: time, nudge: Optional[str] = None) -> Dict[str, Any]:
+    """Today's copy of a repeating chore. One still open from before moves to today instead of piling up."""
+    today = now_local().date()
+    for t in find_todos(user_id, text=title, kind="task"):
+        if t["title"].lower() == title.strip().lower():
+            return update_todo(user_id, t["id"], due_date=today, due_time=at, remind_before=0, nudge=nudge)
+    return add_todo(user_id, title, due_date=today, due_time=at, remind_before=0, nudge=nudge)
 
 
 def complete_todo(user_id: int, todo_id: int) -> Optional[Dict[str, Any]]:
@@ -505,3 +519,12 @@ def claim_reminder(todo_id: int) -> bool:
     conn.commit()
     conn.close()
     return ok
+
+
+def release_reminder(todo_id: int) -> None:
+    """Undoes claim_reminder after a failed send, so the next tick tries again."""
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("UPDATE todos SET reminded_at = NULL WHERE id = %s", (todo_id,))
+    conn.commit()
+    conn.close()

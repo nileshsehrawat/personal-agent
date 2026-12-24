@@ -3,21 +3,34 @@ import html
 import re
 
 _TICKS = re.compile(r"[✅☑✔]\ufe0f?[ \t]*")
+# Stock closing lines the smaller models add whatever the prompt says
+_CLOSER = re.compile(
+    r"(?:^|(?<=[.!?])\s+|\n+)(?:(?:just |please )?(?:let me know if|feel free to)|(?:is there )?anything else)\b[^.!?\n]*[.!?]?\s*$", re.I)
 _CODE = re.compile(r"```(?:\w+\n)?(.*?)```|`([^`\n]+)`", re.S)
 _BOLD = re.compile(r"\*\*(\S(?:[^\n]*?\S)?)\*\*|(?<![\w*])\*(\S(?:[^*\n]*?\S)?)\*(?![\w*])")
 _ITALIC = re.compile(r"(?<![\w/._])_([^\s_](?:[^_\n]*[^\s_])?)_(?![\w/_])")
 
 
 def clean_reply(text: str) -> str:
-    """Drops tick emojis and odd spaces, and collapses a reply the model emitted twice in a row."""
+    """Drops tick emojis, odd spaces, long dashes and stock closers, and collapses a reply the model emitted twice in a row."""
     text = re.sub(r"[\u202f\u00a0]", " ", text or "")
     text = _TICKS.sub("", text).strip()
+    text = _outside_code(text, lambda t: re.sub(r"(?<=\S)[ \t]*—[ \t]*(?=\S)", ", ", t))
     # Two copies back to back: "ABAB", with optional whitespace between them
     for mid in range(len(text) // 2 - 2, len(text) // 2 + 3):
         first, second = text[:max(mid, 0)].strip(), text[max(mid, 0):].strip()
         if len(first) >= 12 and first == second:
-            return first
-    return text
+            text = first
+            break
+    return _CLOSER.sub("", text).strip() or text
+
+
+def _outside_code(text: str, change) -> str:
+    out, pos = [], 0
+    for m in _CODE.finditer(text):
+        out += [change(text[pos:m.start()]), m.group(0)]
+        pos = m.end()
+    return "".join(out + [change(text[pos:])])
 
 
 def _inline(text: str) -> str:

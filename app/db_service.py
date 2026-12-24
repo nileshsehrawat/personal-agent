@@ -166,6 +166,18 @@ def init_db():
                CASE WHEN status = 'completed' THEN created_at END
         FROM tasks
     """)
+    # nudge: the friendly line a reminder opens with, written when the todo is saved.
+    # todo_title: set on repeating chores, so each run creates a todo with buttons.
+    # chat_summary covers chat_history up to digested_id; older messages start out as covered.
+    _run_migration(conn, "voice_and_digest_v1", """
+        ALTER TABLE todos ADD COLUMN IF NOT EXISTS nudge TEXT;
+        ALTER TABLE schedules ADD COLUMN IF NOT EXISTS todo_title TEXT;
+        ALTER TABLE users
+            ADD COLUMN IF NOT EXISTS chat_summary TEXT,
+            ADD COLUMN IF NOT EXISTS digested_id INTEGER NOT NULL DEFAULT 0;
+        UPDATE users u SET digested_id =
+            COALESCE((SELECT max(id) FROM chat_history c WHERE c.user_id = u.id), 0);
+    """)
     _run_migration(conn, "default_schedules_v1", _seed_existing_users)
     # Events become todos with kind 'event', so there is one list to search and remind from.
     # remind_before is minutes before the due time; tags are free text.

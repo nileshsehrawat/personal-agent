@@ -228,7 +228,7 @@ def get_habit_streak_tool(user_id: int, habit_id):
 
 @registry.register_tool(
     name="add_memory",
-    description="Store an important fact or piece of information about the user for long-term memory/recall.",
+    description="Save one new lasting fact the user just told you. Never for facts already listed under MEMORIES.",
     args_schema=AddMemoryArgs,
     requires_user_id=True
 )
