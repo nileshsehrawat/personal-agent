@@ -1,0 +1,34 @@
+import unittest
+
+from app.formatting import clean_reply, split_text, to_html
+
+
+class CleanReply(unittest.TestCase):
+    def test_doubled_reply_collapses(self):
+        once = "✅ Reminder set for 13:00 daily.\n✅ Memory saved: Dollar, golden retriever."
+        self.assertEqual(clean_reply(once + once), "Reminder set for 13:00 daily.\nMemory saved: Dollar, golden retriever.")
+        self.assertEqual(clean_reply("Added the todo.\n\nAdded the todo."), "Added the todo.")
+
+    def test_normal_text_unchanged(self):
+        for t in ("ha ha", "Added Buy milk, due tomorrow.", "", "- #1 Fix bug\n- #2 Fix bug"):
+            self.assertEqual(clean_reply(t), t)
+
+
+class ToHtml(unittest.TestCase):
+    def test_styles(self):
+        self.assertEqual(to_html("**Work** and *Home* _soon_"), "<b>Work</b> and <b>Home</b> <i>soon</i>")
+
+    def test_identifiers_survive(self):
+        for t in ("fix user_id in get_user_by_id", "app/__init__.py", "2*3*4", "* item one\n* item two",
+                  "https://x.io/_next/a_b_c?q=1"):
+            self.assertEqual(to_html(t), t)
+
+    def test_code_and_escaping(self):
+        self.assertEqual(to_html("`List<String> a_b*c*`"), "<code>List&lt;String&gt; a_b*c*</code>")
+        self.assertEqual(to_html("```sh\nls && pwd\n```"), "<pre>ls &amp;&amp; pwd</pre>")
+        self.assertEqual(to_html("a < b & c"), "a &lt; b &amp; c")
+
+    def test_split(self):
+        parts = split_text("line\n" * 2000)
+        self.assertTrue(all(len(p) <= 4000 for p in parts))
+        self.assertEqual("\n".join(parts).count("line"), 2000)

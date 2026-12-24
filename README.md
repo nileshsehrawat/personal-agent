@@ -4,9 +4,9 @@ A powerful, AI-integrated personal assistant that lives in your Telegram. Design
 
 ## 🚀 Current Features
 - **Todos**: Capture by chatting ("pay rent Friday"). Areas (Work, Personal, ...) and projects are free text, priority is urgent/high/medium/low, and "today", "this week" and "overdue" are computed from due dates. Completed todos form a done log. "undo" reverts the last change within 10 minutes.
-- **Reminders and scheduled messages**: A reminder 30 minutes before timed todos, a morning brief and a weekly review, all with Done / +1h / Tomorrow buttons. Times and contents are changed by asking in chat.
+- **Reminders and scheduled messages**: "Remind me at 1 PM" fires at 1 PM; other timed todos remind 30 minutes before. A morning brief and a weekly review, all with Done / +1h / Tomorrow buttons. Times and contents are changed by asking in chat.
 - **Habit Tracking**: Track daily/weekly habits with automatic streak calculation.
-- **Event Scheduling**: Manage upcoming events and schedules.
+- **Events**: Meetings and appointments live in the same list as todos, marked as events. They get reminders and drop off once they are over.
 - **Personal Memory**: A digital "second brain" to store and retrieve important facts.
 - **Dual Interface**:
   - **Telegram Bot**: Natural chat. The agent decides when to call tools. Slash commands (`/today`, `/tasks`, etc.) still work as shortcuts.
@@ -70,7 +70,13 @@ Render's free tier sleeps after 15 minutes without requests, so an external cron
 2. On [cron-job.org](https://cron-job.org), create a job that sends `POST https://<YOUR_APP_URL>/cron/tick` with header `X-Cron-Secret: <CRON_SECRET>`.
 3. Run it every 10 minutes between 08:00 and 23:59 in your timezone. Each call keeps the server awake, and the night hours stay free for other services in the workspace's 750 free instance hours.
 
-### 5. Deployment
+### 5. Tests
+Unit tests need an empty throwaway Postgres with SSL on. Without `TEST_DATABASE_URL` only the formatting tests run.
+```bash
+TEST_DATABASE_URL=postgresql://... python -m unittest discover -s tests -t .
+```
+
+### 6. Deployment
 This project is pre-configured for **Render**.
 1. Push your code to GitHub.
 2. Create a "Web Service" on Render.

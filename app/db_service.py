@@ -167,6 +167,19 @@ def init_db():
         FROM tasks
     """)
     _run_migration(conn, "default_schedules_v1", _seed_existing_users)
+    # Events become todos with kind 'event', so there is one list to search and remind from.
+    # remind_before is minutes before the due time; tags are free text.
+    _run_migration(conn, "todos_v2_events_tags", """
+        ALTER TABLE todos
+            ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'task' CHECK (kind IN ('task', 'event')),
+            ADD COLUMN IF NOT EXISTS tags TEXT[] NOT NULL DEFAULT '{}',
+            ADD COLUMN IF NOT EXISTS remind_before INTEGER NOT NULL DEFAULT 30;
+        INSERT INTO todos (user_id, title, notes, kind, due_date, due_time, created_at, updated_at)
+        SELECT user_id, title,
+               NULLIF(concat_ws(E'\\n', 'Location: ' || location, 'Ends: ' || to_char(end_time, 'YYYY-MM-DD HH24:MI')), ''),
+               'event', start_time::date, NULLIF(start_time::time, '00:00'), created_at, created_at
+        FROM events
+    """)
 
     conn.close()
 

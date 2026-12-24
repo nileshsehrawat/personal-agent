@@ -4,20 +4,18 @@ from app.agent.schemas import (
     AddTodoArgs, FindTodosArgs, UpdateTodoArgs, TodoIdArgs, UndoArgs,
     AddScheduleArgs, ListSchedulesArgs, UpdateScheduleArgs, ScheduleIdArgs,
     CreateHabitArgs, ListHabitsArgs, LogHabitArgs, GetHabitStreakArgs,
-    CreateEventArgs, ListEventsArgs, UpcomingEventsArgs,
     AddMemoryArgs, ListMemoriesArgs, DeleteMemoryArgs
 )
 from app.services import (
     todo_service,
     schedule_service,
     habit_service,
-    event_service,
     memory_service
 )
 
 # --- TODO TOOLS ---
 
-def _id(value: str) -> Optional[int]:
+def _id(value) -> Optional[int]:
     try:
         return int(str(value).lstrip("#"))
     except ValueError:
@@ -26,7 +24,7 @@ def _id(value: str) -> Optional[int]:
 
 @registry.register_tool(
     name="add_todo",
-    description="Add a todo whenever the user mentions something they need or want to do.",
+    description="Add one task or event. Also the tool for every one-off reminder ('remind me at 1 PM', 'in 10 minutes').",
     args_schema=AddTodoArgs,
 )
 def add_todo_tool(user_id: int, **args):
@@ -49,7 +47,7 @@ def find_todos_tool(user_id: int, status: str = "open", window: str = "all", **f
     for r in rows:
         t = todo_service.to_public(r)
         by_area.setdefault(t.pop("area"), []).append(
-            {k: v for k, v in t.items() if v is not None and k not in ("due_date", "due_time")}
+            {k: v for k, v in t.items() if v is not None and k not in ("due_date", "due_time", "kind") or v == "event"}
         )
     return {"count": len(rows), "by_area": by_area}
 
@@ -59,7 +57,7 @@ def find_todos_tool(user_id: int, status: str = "open", window: str = "all", **f
     description="Change a todo: reschedule, reprioritise, rename, move area/project, mark as doing, or cancel.",
     args_schema=UpdateTodoArgs,
 )
-def update_todo_tool(user_id: int, todo_id: str, **changes):
+def update_todo_tool(user_id: int, todo_id, **changes):
     tid = _id(todo_id)
     todo = todo_service.update_todo(user_id, tid, **changes) if tid else None
     if not todo:
@@ -72,7 +70,7 @@ def update_todo_tool(user_id: int, todo_id: str, **changes):
     description="Mark a todo as done. It moves to the done log.",
     args_schema=TodoIdArgs,
 )
-def complete_todo_tool(user_id: int, todo_id: str):
+def complete_todo_tool(user_id: int, todo_id):
     tid = _id(todo_id)
     todo = todo_service.complete_todo(user_id, tid) if tid else None
     if not todo:
@@ -85,7 +83,7 @@ def complete_todo_tool(user_id: int, todo_id: str):
     description="Permanently delete a todo added by mistake. To drop a real todo, use update_todo with status cancelled.",
     args_schema=TodoIdArgs,
 )
-def delete_todo_tool(user_id: int, todo_id: str):
+def delete_todo_tool(user_id: int, todo_id):
     tid = _id(todo_id)
     if tid and todo_service.delete_todo(user_id, tid):
         return {"success": True, "message": f"Todo {todo_id} deleted."}
@@ -108,7 +106,7 @@ def undo_tool(user_id: int):
 
 @registry.register_tool(
     name="add_schedule",
-    description="Create a recurring message, e.g. a daily reminder or a custom digest at a set time.",
+    description="Create a REPEATING message. Only when the user says it repeats (every day, weekdays, each Monday). Never for a one-off reminder.",
     args_schema=AddScheduleArgs,
 )
 def add_schedule_tool(user_id: int, **args):
@@ -133,7 +131,7 @@ def list_schedules_tool(user_id: int):
     description="Change a scheduled message: time, days, what it contains (instruction), buttons, or pause/resume.",
     args_schema=UpdateScheduleArgs,
 )
-def update_schedule_tool(user_id: int, schedule_id: str, **changes):
+def update_schedule_tool(user_id: int, schedule_id, **changes):
     sid = _id(schedule_id)
     try:
         row = schedule_service.update_schedule(user_id, sid, **changes) if sid else None
@@ -149,7 +147,7 @@ def update_schedule_tool(user_id: int, schedule_id: str, **changes):
     description="Delete a scheduled message.",
     args_schema=ScheduleIdArgs,
 )
-def delete_schedule_tool(user_id: int, schedule_id: str):
+def delete_schedule_tool(user_id: int, schedule_id):
     sid = _id(schedule_id)
     if sid and schedule_service.delete_schedule(user_id, sid):
         return {"success": True, "message": f"Schedule {schedule_id} deleted."}
@@ -198,7 +196,7 @@ def list_habits_tool(user_id: int):
     args_schema=LogHabitArgs,
     requires_user_id=True
 )
-def log_habit_tool(user_id: int, habit_id: str):
+def log_habit_tool(user_id: int, habit_id):
     try:
         id_val = int(habit_id)
     except ValueError:
@@ -215,7 +213,7 @@ def log_habit_tool(user_id: int, habit_id: str):
     args_schema=GetHabitStreakArgs,
     requires_user_id=True
 )
-def get_habit_streak_tool(user_id: int, habit_id: str):
+def get_habit_streak_tool(user_id: int, habit_id):
     try:
         id_val = int(habit_id)
     except ValueError:
@@ -224,65 +222,6 @@ def get_habit_streak_tool(user_id: int, habit_id: str):
         return {"success": False, "message": f"Habit {habit_id} not found."}
     streak = habit_service.get_streak(id_val)
     return {"habit_id": habit_id, "streak": streak}
-
-
-# --- EVENT TOOLS ---
-
-@registry.register_tool(
-    name="create_event",
-    description="Create/schedule a new event or appointment with a title, start time, optional end time, and optional location.",
-    args_schema=CreateEventArgs,
-    requires_user_id=True
-)
-def create_event_tool(user_id: int, title: str, start_time: str, end_time: Optional[str] = None, location: Optional[str] = None):
-    event_id = event_service.create_event(user_id, title, start_time, end_time, location)
-    return {"success": True, "event_id": event_id, "message": f"Event '{title}' scheduled successfully."}
-
-
-@registry.register_tool(
-    name="list_events",
-    description="List all scheduled events for the user.",
-    args_schema=ListEventsArgs,
-    requires_user_id=True
-)
-def list_events_tool(user_id: int):
-    events = event_service.list_events(user_id)
-    # database tuple: (id, user_id, title, start_time, end_time, location, created_at)
-    formatted = []
-    for e in events:
-        formatted.append({
-            "id": e[0],
-            "user_id": e[1],
-            "title": e[2],
-            "start_time": str(e[3]) if e[3] is not None else None,
-            "end_time": str(e[4]) if e[4] is not None else None,
-            "location": e[5],
-            "created_at": str(e[6]) if e[6] is not None else None
-        })
-    return formatted
-
-
-@registry.register_tool(
-    name="upcoming_events",
-    description="Retrieve upcoming events starting from now.",
-    args_schema=UpcomingEventsArgs,
-    requires_user_id=True
-)
-def upcoming_events_tool(user_id: int, limit: int = 5):
-    events = event_service.upcoming_events(user_id, limit)
-    # database tuple: (id, user_id, title, start_time, end_time, location, created_at)
-    formatted = []
-    for e in events:
-        formatted.append({
-            "id": e[0],
-            "user_id": e[1],
-            "title": e[2],
-            "start_time": str(e[3]) if e[3] is not None else None,
-            "end_time": str(e[4]) if e[4] is not None else None,
-            "location": e[5],
-            "created_at": str(e[6]) if e[6] is not None else None
-        })
-    return formatted
 
 
 # --- MEMORY TOOLS ---
@@ -325,7 +264,7 @@ def list_memories_tool(user_id: int):
     args_schema=DeleteMemoryArgs,
     requires_user_id=True
 )
-def delete_memory_tool(user_id: int, memory_id: str):
+def delete_memory_tool(user_id: int, memory_id):
     try:
         id_val = int(memory_id)
     except ValueError:

@@ -26,21 +26,6 @@ class HabitResponse(HabitBase):
     user_id: int
     created_at: str
 
-# Event Schemas
-class EventBase(BaseModel):
-    title: str
-    start_time: str
-    end_time: Optional[str] = None
-    location: Optional[str] = None
-
-class EventCreate(EventBase):
-    user_id: int
-
-class EventResponse(EventBase):
-    id: int
-    user_id: int
-    created_at: str
-
 # Memory Schemas
 class MemoryBase(BaseModel):
     content: str

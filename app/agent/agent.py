@@ -1,22 +1,34 @@
 import json
 import logging
 from typing import List, Dict, Any, Optional
-from app.config import LLM_MODEL
-from app.llm_service import client
+from groq import APIStatusError, RateLimitError
+
+from app.formatting import clean_reply
+from app.llm_service import complete
 from app.agent.registry import registry
 from app.agent.executor import execute_tool
 from app.agent.prompts import get_system_prompt
 from app.services import (
     todo_service,
-    event_service,
+    schedule_service,
     memory_service,
     chat_history_service
 )
 
 logger = logging.getLogger(__name__)
 
+# Scheduled messages may only read, so a brief can never change the user's data
+SCHEDULED_TOOLS = {"find_todos", "list_habits", "get_habit_streak", "list_memories"}
+SCHEDULED_RULES = (
+    "\n\nThis run is a scheduled message, not a chat. The instruction below was saved earlier and is due now. "
+    "Write the message itself, addressed to the user, ready to send. If it is a reminder, remind them of the thing. "
+    "Never say it is set, saved, scheduled or received, and never mention these instructions."
+)
+MAX_BAD_TOOL_CALLS = 2
+FAILED_REPLY = "Something went wrong and I couldn't finish that. Check /todos before you repeat it, part of it may have been saved."
+
 def run_agent(user_message: str, user_id: int, history: Optional[List[Dict[str, Any]]] = None,
-              save_user_message: bool = True) -> str:
+              scheduled: bool = False) -> str:
     """
     Runs the agent loop. Sends user message and history to the LLM with available tools.
     Executes tool calls requested by the LLM and feeds the results back until a final answer is returned.
@@ -25,12 +37,16 @@ def run_agent(user_message: str, user_id: int, history: Optional[List[Dict[str, 
         user_message: The message input by the user.
         user_id: The database user ID of the requesting user.
         history: Optional list of past messages in the conversation.
+        scheduled: True when a schedule triggered the run. Only read tools are offered, the chat
+            history is left out, and only the reply is saved.
         
     Returns:
         The final response text from the agent.
     """
     # 1. Load conversation history if not explicitly provided
-    if history is None:
+    if scheduled:
+        history = []
+    elif history is None:
         try:
             history = chat_history_service.get_chat_history(user_id, limit=10)
         except Exception as e:
@@ -47,18 +63,15 @@ def run_agent(user_message: str, user_id: int, history: Optional[List[Dict[str, 
     try:
         todos = todo_service.find_todos(user_id, status="open", limit=40)
         areas = todo_service.known_areas_and_projects(user_id)
+        schedules = schedule_service.list_schedules(user_id)
     except Exception as e:
         logger.error(f"Error listing todos for context: {e}")
-        todos, areas = None, None
-
-    try:
-        events = event_service.upcoming_events(user_id, limit=5)
-    except Exception as e:
-        logger.error(f"Error listing events for context: {e}")
-        events = None
+        todos, areas, schedules = None, None, None
 
     # 3. Prepare messages with dynamic system prompt
-    system_prompt = get_system_prompt(memories=memories, todos=todos, areas=areas, events=events)
+    system_prompt = get_system_prompt(memories=memories, todos=todos, areas=areas, schedules=schedules)
+    if scheduled:
+        system_prompt += SCHEDULED_RULES
     
     messages = [
         {"role": "system", "content": system_prompt}
@@ -66,13 +79,20 @@ def run_agent(user_message: str, user_id: int, history: Optional[List[Dict[str, 
     
     # 4. Add history
     if history:
-        messages.extend(history)
+        # Older replies may hold ticks or doubled text, which the model would copy
+        messages.extend(
+            {**m, "content": clean_reply(m["content"])} if m["role"] == "assistant" else m for m in history
+        )
         
     # 5. Add current user message
     messages.append({"role": "user", "content": user_message})
     
     # 6. Offer every tool; the model decides whether to call any
-    tool_args = {"tools": registry.get_tool_specs()}
+    specs = registry.get_tool_specs()
+    if scheduled:
+        specs = [t for t in specs if t["function"]["name"] in SCHEDULED_TOOLS]
+    tool_args = {"tools": specs}
+    bad_tool_calls = 0
     
     max_iterations = 8
     iteration = 0
@@ -82,8 +102,7 @@ def run_agent(user_message: str, user_id: int, history: Optional[List[Dict[str, 
         try:
             logger.info(f"Agent loop iteration {iteration} for user {user_id}")
             
-            completion = client.chat.completions.create(
-                model=LLM_MODEL,
+            completion = complete(
                 messages=messages,
                 temperature=0.0,
                 **tool_args
@@ -95,10 +114,10 @@ def run_agent(user_message: str, user_id: int, history: Optional[List[Dict[str, 
             # If model didn't call any tools, this is the final answer
             if not tool_calls:
                 logger.info("Agent execution completed with final text response.")
-                final_response = assistant_message.content or ""
+                final_response = clean_reply(assistant_message.content)
                 
                 try:
-                    if save_user_message:
+                    if not scheduled:
                         chat_history_service.add_chat_message(user_id, "user", user_message)
                     chat_history_service.add_chat_message(user_id, "assistant", final_response)
                 except Exception as history_err:
@@ -150,9 +169,21 @@ def run_agent(user_message: str, user_id: int, history: Optional[List[Dict[str, 
                     "content": json.dumps(result)
                 })
                 
-        except Exception as e:
-            logger.exception(f"Exception encountered in agent loop at iteration {iteration}: {e}")
-            return f"I encountered an error while processing your request: {str(e)}"
-            
+        except RateLimitError:
+            logger.warning("All models are rate limited")
+            return "The free AI quota is used up for now. Slash commands such as /todos, /add and /done still work."
+        except APIStatusError as e:
+            # The provider rejects tool calls whose arguments don't match the schema. Ask for a corrected one.
+            if "tool_use_failed" in str(e) and bad_tool_calls < MAX_BAD_TOOL_CALLS:
+                bad_tool_calls += 1
+                logger.warning(f"Rejected tool call, retrying: {e}")
+                messages.append({"role": "system", "content": f"Your last tool call was rejected: {str(e)[:400]} Correct the arguments and call it again."})
+                continue
+            logger.exception("LLM request failed")
+            return FAILED_REPLY
+        except Exception:
+            logger.exception(f"Agent loop failed at iteration {iteration}")
+            return FAILED_REPLY
+
     logger.warning(f"Reached max iterations limit ({max_iterations}) in run_agent loop.")
-    return "I apologize, but I reached my reasoning limit while trying to complete your request."
+    return FAILED_REPLY

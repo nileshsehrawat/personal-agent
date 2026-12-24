@@ -1,5 +1,8 @@
 from pydantic import BaseModel, Field
-from typing import Literal, Optional
+from typing import List, Literal, Optional, Union
+
+# Models send IDs as numbers or strings; both must validate
+ItemId = Union[int, str]
 
 # Todo Tool Arguments
 Priority = Literal["urgent", "high", "medium", "low"]
@@ -12,7 +15,10 @@ class AddTodoArgs(BaseModel):
     priority: Optional[Priority] = Field(None, description="Default medium. urgent only when the user says it is urgent or ASAP.")
     due_date: Optional[str] = Field(None, description="YYYY-MM-DD. 'this week' means this Sunday. Omit when no date was given.")
     due_time: Optional[str] = Field(None, description="HH:MM 24-hour, only when the user gave a time")
-    notes: Optional[str] = Field(None, description="Extra details")
+    notes: Optional[str] = Field(None, description="Details that don't fit the title: links, error text, repro steps, commands. Copy them exactly.")
+    kind: Optional[Literal["task", "event"]] = Field(None, description="task = something to do (default). event = happens at a set time: meeting, appointment, call with others.")
+    tags: Optional[List[str]] = Field(None, description="Lowercase labels when they clearly apply, e.g. bug, feature, review, deploy, blocked. Reuse existing tags.")
+    remind_before: Optional[int] = Field(None, description="Minutes before due_time to remind. 0 when the user says 'remind me at/in ...'. Omit otherwise (30).")
 
 class FindTodosArgs(BaseModel):
     status: Optional[Literal["open", "done", "cancelled", "all"]] = Field("open", description="open = not finished. done = completed log.")
@@ -23,9 +29,11 @@ class FindTodosArgs(BaseModel):
     project: Optional[str] = Field(None, description="Filter by project")
     priority: Optional[Priority] = Field(None, description="Filter by priority")
     text: Optional[str] = Field(None, description="Words to search in title and notes")
+    kind: Optional[Literal["task", "event"]] = Field(None, description="Only tasks or only events")
+    tag: Optional[str] = Field(None, description="Filter by one tag, e.g. bug")
 
 class UpdateTodoArgs(BaseModel):
-    todo_id: str = Field(..., description="ID of the todo")
+    todo_id: ItemId = Field(..., description="ID of the todo")
     title: Optional[str] = Field(None, description="New title")
     area: Optional[str] = Field(None, description="New area")
     project: Optional[str] = Field(None, description="New project; empty string removes it")
@@ -34,9 +42,13 @@ class UpdateTodoArgs(BaseModel):
     due_date: Optional[str] = Field(None, description="New due date YYYY-MM-DD; empty string removes the date")
     due_time: Optional[str] = Field(None, description="New time HH:MM; empty string removes the time")
     notes: Optional[str] = Field(None, description="Replace the notes")
+    append_note: Optional[str] = Field(None, description="Add a line to the notes and keep what is there")
+    kind: Optional[Literal["task", "event"]] = Field(None, description="Change between task and event")
+    tags: Optional[List[str]] = Field(None, description="Full new list of tags")
+    remind_before: Optional[int] = Field(None, description="Minutes before due_time to remind; 0 = at that time")
 
 class TodoIdArgs(BaseModel):
-    todo_id: str = Field(..., description="ID of the todo")
+    todo_id: ItemId = Field(..., description="ID of the todo")
 
 class UndoArgs(BaseModel):
     pass
@@ -53,7 +65,7 @@ class ListSchedulesArgs(BaseModel):
     pass
 
 class UpdateScheduleArgs(BaseModel):
-    schedule_id: str = Field(..., description="ID of the schedule")
+    schedule_id: ItemId = Field(..., description="ID of the schedule")
     name: Optional[str] = Field(None, description="New name")
     time_of_day: Optional[str] = Field(None, description="New time HH:MM")
     days: Optional[str] = Field(None, description="daily, weekdays, weekends, or mon,wed,fri")
@@ -62,7 +74,7 @@ class UpdateScheduleArgs(BaseModel):
     enabled: Optional[bool] = Field(None, description="false pauses the schedule")
 
 class ScheduleIdArgs(BaseModel):
-    schedule_id: str = Field(..., description="ID of the schedule")
+    schedule_id: ItemId = Field(..., description="ID of the schedule")
 
 # Habits Tool Arguments
 class ListHabitsArgs(BaseModel):
@@ -73,23 +85,10 @@ class CreateHabitArgs(BaseModel):
     frequency: Optional[str] = Field("daily", description="Frequency of the habit: 'daily', 'weekly', etc.")
 
 class LogHabitArgs(BaseModel):
-    habit_id: str = Field(..., description="The unique ID of the habit to log for today")
+    habit_id: ItemId = Field(..., description="The unique ID of the habit to log for today")
 
 class GetHabitStreakArgs(BaseModel):
-    habit_id: str = Field(..., description="The unique ID of the habit to check streak for")
-
-# Events Tool Arguments
-class CreateEventArgs(BaseModel):
-    title: str = Field(..., description="The title of the event (e.g. 'Dentist appointment')")
-    start_time: str = Field(..., description="The start time of the event (format: YYYY-MM-DD HH:MM:SS or ISO format)")
-    end_time: Optional[str] = Field(None, description="Optional end time of the event")
-    location: Optional[str] = Field(None, description="Optional physical or virtual location of the event")
-
-class ListEventsArgs(BaseModel):
-    pass
-
-class UpcomingEventsArgs(BaseModel):
-    limit: Optional[int] = Field(5, description="Maximum number of upcoming events to retrieve")
+    habit_id: ItemId = Field(..., description="The unique ID of the habit to check streak for")
 
 # Memories Tool Arguments
 class AddMemoryArgs(BaseModel):
@@ -100,4 +99,4 @@ class ListMemoriesArgs(BaseModel):
     pass
 
 class DeleteMemoryArgs(BaseModel):
-    memory_id: str = Field(..., description="The unique ID of the memory to delete")
+    memory_id: ItemId = Field(..., description="The unique ID of the memory to delete")
