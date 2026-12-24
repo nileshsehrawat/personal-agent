@@ -16,7 +16,7 @@ class AddTodoArgs(BaseModel):
     due_date: Optional[str] = Field(None, description="YYYY-MM-DD. 'this week' means this Sunday. Omit when no date was given.")
     due_time: Optional[str] = Field(None, description="HH:MM 24-hour, only when the user gave a time")
     notes: Optional[str] = Field(None, description="Details that don't fit the title: links, error text, repro steps, commands. Copy them exactly.")
-    kind: Optional[Literal["task", "event"]] = Field(None, description="task = something to do (default). event = happens at a set time: meeting, appointment, call with others.")
+    kind: Optional[Literal["task", "event"]] = Field(None, description="task = something to do (default). event = meeting or appointment with others. Gym, study, chores and anything after 'remind me' are tasks.")
     tags: Optional[List[str]] = Field(None, description="Lowercase labels when they clearly apply, e.g. bug, feature, review, deploy, blocked. Reuse existing tags.")
     remind_before: Optional[int] = Field(None, description="Minutes before due_time to remind. Omit for the default: tasks at due_time, events 30 minutes before.")
     nudge: Optional[str] = Field(None, description="Set whenever due_time is set. The line you'll text when it's time: casual, with some personality, specific to this item, under 15 words, no clock times or dates. Not 'Time to X'. E.g. 'Dollar is giving you the eyes. Dinner time.'")
@@ -62,6 +62,7 @@ class AddScheduleArgs(BaseModel):
     instruction: str = Field(..., description="What to send at that time, written as an instruction to yourself. With todo_title, write the reminder line itself: casual, short, no clock times.")
     todo_title: Optional[str] = Field(None, description="Only for a repeating chore ('feed Dollar every day'): its title. Each run then arrives as a todo with Done buttons. Omit for briefs, reviews and check-ins.")
     days: Optional[str] = Field("daily", description="daily, weekdays, weekends, or a list like mon,wed,fri")
+    checklist: Optional[bool] = Field(False, description="True to send today's open todos as a tap-to-complete list. instruction is then the one line above it.")
     todo_buttons: Optional[bool] = Field(False, description="Attach Done/+1h/Tomorrow buttons for today's todos")
 
 class ListSchedulesArgs(BaseModel):

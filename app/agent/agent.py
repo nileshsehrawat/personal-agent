@@ -7,6 +7,7 @@ from app.formatting import clean_reply
 from app.llm_service import complete
 from app.agent.registry import registry
 from app.agent.executor import execute_tool
+from app.agent.intent import exact_reminder
 from app.agent.prompts import get_system_prompt
 from app.services import (
     todo_service,
@@ -90,6 +91,10 @@ def run_agent(user_message: str, user_id: int, history: Optional[List[Dict[str, 
             {**m, "content": clean_reply(m["content"])} if m["role"] == "assistant" else m for m in history
         )
         
+        # History holds no tool calls, so smaller models take old requests for unfinished ones and repeat them
+        messages.append({"role": "system", "content": "Every request above is already handled and saved. "
+                         "Act only on the next message, using the chat above for context."})
+
     # 5. Add current user message
     messages.append({"role": "user", "content": user_message})
     
@@ -164,6 +169,9 @@ def run_agent(user_message: str, user_id: int, history: Optional[List[Dict[str, 
                     logger.error(f"Failed to parse tool arguments JSON: {tool_args_str}. Error: {json_err}")
                     tool_arguments = {}
                     
+                if not scheduled:
+                    tool_arguments = exact_reminder(user_message, tool_name, tool_arguments)
+
                 # Run the tool via Executor
                 result = execute_tool(tool_name, tool_arguments, user_id=user_id)
                 

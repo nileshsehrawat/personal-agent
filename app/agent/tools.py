@@ -28,6 +28,9 @@ def _id(value) -> Optional[int]:
     args_schema=AddTodoArgs,
 )
 def add_todo_tool(user_id: int, **args):
+    if todo_service.is_past(args.get("due_date"), args.get("due_time")):
+        return {"success": False, "message": "Not saved: that time has already passed. If the user asked for this in "
+                                             "their latest message, use the next time it comes up. Otherwise skip it."}
     todo = todo_service.add_todo(user_id, **args)
     return {"success": True, "todo": todo_service.to_public(todo)}
 

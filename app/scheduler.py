@@ -11,7 +11,7 @@ from typing import Optional
 from app.agent import run_agent
 from app.config import now_local
 from app.services import schedule_service, todo_service
-from app.telegram_service import send_message, todo_keyboard
+from app.telegram_service import checklist_keyboard, send_message, todo_keyboard
 
 logger = logging.getLogger(__name__)
 
@@ -36,9 +36,7 @@ def _remind(todo, chat_id) -> bool:
     """Sends one reminder, once. If Telegram doesn't take it, the next tick tries again."""
     if not todo_service.claim_reminder(todo["id"]):
         return False
-    # An event happens on its own, so there is nothing to tick off
-    markup = todo_keyboard([todo]) if todo["kind"] == "task" else None
-    if send_message(chat_id, _reminder_text(todo), reply_markup=markup):
+    if send_message(chat_id, _reminder_text(todo), reply_markup=todo_keyboard(todo)):
         return True
     logger.error(f"Reminder for todo {todo['id']} not delivered, will retry")
     todo_service.release_reminder(todo["id"])
@@ -49,6 +47,10 @@ def send_due_reminders() -> int:
     return sum(_remind(todo, todo["telegram_id"]) for todo in todo_service.due_for_reminder())
 
 
+def _today_checklist(user_id: int):
+    return checklist_keyboard(todo_service.actionable_todos(user_id), now_local().date())
+
+
 def run_due_schedules() -> int:
     ran = 0
     for s in schedule_service.claim_due_schedules():
@@ -57,8 +59,13 @@ def run_due_schedules() -> int:
                 todo = todo_service.repeat_todo(s["user_id"], s["todo_title"], s["time_of_day"], s["instruction"])
                 ran += _remind(todo, s["telegram_id"])
                 continue
+            if s["checklist"]:
+                markup = _today_checklist(s["user_id"])
+                if markup:  # nothing open means nothing to say
+                    ran += send_message(s["telegram_id"], s["instruction"], reply_markup=markup)
+                continue
             text = run_agent(f"{s['name']}: {s['instruction']}", s["user_id"], scheduled=True)
-            markup = todo_keyboard(todo_service.actionable_todos(s["user_id"])) if s["todo_buttons"] else None
+            markup = _today_checklist(s["user_id"]) if s["todo_buttons"] else None
             send_message(s["telegram_id"], text, reply_markup=markup)
             ran += 1
         except Exception:
