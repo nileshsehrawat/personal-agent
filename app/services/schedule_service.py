@@ -25,25 +25,18 @@ EVENING_CHECK = {
 DEFAULT_SCHEDULES = [
     EVENING_CHECK,
     {
-        "name": "Morning brief",
+        "name": "Morning question",
         "time_of_day": "09:00",
         "days": "daily",
-        "instruction": (
-            "Send my morning brief. List overdue todos first, then todos due today and urgent ones, "
-            "grouped by area. End with one line counting the open todos due later this week. "
-            "Mention any events today. Keep it short."
-        ),
-        "todo_buttons": True,
+        "instruction": "Ask me what I need to get done today.",
+        "ask": "day",
     },
     {
-        "name": "Weekly review",
+        "name": "Week ahead",
         "time_of_day": "19:00",
         "days": "sun",
-        "instruction": (
-            "Send my weekly review. List the todos I completed this week grouped by area, "
-            "then the open todos that slipped past their due date, then what is due next week. Keep it short."
-        ),
-        "todo_buttons": True,
+        "instruction": "Ask me what I want to get done next week and how much time I have.",
+        "ask": "week",
     },
 ]
 
@@ -80,7 +73,8 @@ def list_schedules(user_id: int) -> List[Dict[str, Any]]:
 
 
 def add_schedule(user_id: int, name: str, time_of_day: str, instruction: str, days: str = "daily",
-                 todo_buttons: bool = False, todo_title: Optional[str] = None, checklist: bool = False) -> Dict[str, Any]:
+                 todo_buttons: bool = False, todo_title: Optional[str] = None, checklist: bool = False,
+                 ask: Optional[str] = None) -> Dict[str, Any]:
     at, days = parse_time(time_of_day), parse_days(days)
     if at is None:
         raise ValueError("A scheduled message needs a time.")
@@ -89,10 +83,10 @@ def add_schedule(user_id: int, name: str, time_of_day: str, instruction: str, da
         if cur.fetchone()["n"] >= MAX_SCHEDULES:
             raise ValueError(f"There are already {MAX_SCHEDULES} scheduled messages. Delete one first.")
         cur.execute(
-            """INSERT INTO schedules (user_id, name, time_of_day, days, instruction, todo_buttons, todo_title, checklist, next_run_at)
-               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING *""",
+            """INSERT INTO schedules (user_id, name, time_of_day, days, instruction, todo_buttons, todo_title, checklist, ask, next_run_at)
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING *""",
             (user_id, name.strip()[:100], at, days, instruction.strip()[:2000], todo_buttons,
-             (todo_title or "").strip()[:300] or None, checklist, next_run(days, at, now_local())),
+             (todo_title or "").strip()[:300] or None, checklist, ask, next_run(days, at, now_local())),
         )
         return cur.fetchone()
 
@@ -112,6 +106,8 @@ def update_schedule(user_id: int, schedule_id: int, **changes) -> Optional[Dict[
         row = cur.fetchone()
         if not row or not values:
             return row
+        if row["ask"] and values.get("instruction", row["instruction"]) != row["instruction"]:
+            values["ask"] = None  # it should say something else now, which the agent writes
         if {"time_of_day", "days", "enabled"} & values.keys():
             values["next_run_at"] = next_run(values.get("days", row["days"]),
                                              values.get("time_of_day", row["time_of_day"]), now_local())

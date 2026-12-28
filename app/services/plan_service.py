@@ -6,6 +6,7 @@ to drop and the goal to set. Nothing else changes until the user accepts it. A c
 that ("make it mornings") starts from the draft.
 
 Results for the model may hold '_ui', cards the app shows under the reply, see handlers.py."""
+from collections import Counter
 from datetime import date, datetime, timedelta
 from typing import Any, Dict, Iterable, List, Optional, Set
 
@@ -141,6 +142,33 @@ def fits(user_id: int, day: date) -> Dict[str, Any]:
     return {"fits": chosen, "work_todos_left_out": len(left_out)}
 
 
+def spread(user_id: int, items: List[Dict[str, Any]], a_day: Optional[int] = None) -> List[date]:
+    """
+    A day of the coming days up to Sunday for each item, which has minutes and area. The least loaded day gets the
+    next one, so a week fills up evenly. a_day: minutes the user has each day. Work goes on work days if there are any.
+    """
+    now = now_local()
+    first = now.date() + timedelta(days=1) if week_is_over(now) else now.date()
+    offered = [i for d in _drafts(user_id) for i in _items(_starts(d), d["goal"]["minutes"])]
+    days = load_days(user_id, first, 7 - first.weekday(), now, extra=offered)
+    days = [d for d in days if d.kind != "away"] or days
+    used = Counter({d.day: d.todo_minutes for d in days})
+    for i in offered:
+        used[i.day] += i.minutes
+    chosen = []
+    for item in items:
+        need = item["minutes"] or planner.UNTIMED_MIN
+        fitting = [d for d in days if d.kind == "work"] if (item["area"] or "").lower() == "work" else []
+
+        def cost(d):
+            room = min(d.free_minutes, a_day or d.free_minutes)
+            return used[d.day] + need > room, used[d.day] / max(room, 1), d.day
+        day = min(fitting or days, key=cost).day
+        used[day] += need
+        chosen.append(day)
+    return chosen
+
+
 # --- drafts ------------------------------------------------------------------------
 
 def _sessions(user_id: int, habit_id: Optional[int], monday: date) -> List[Dict[str, Any]]:
@@ -211,6 +239,9 @@ def propose(user_id: int, name: str, times: int, week: Optional[str] = None, rep
     habit = _find_habit(user_id, name)
     if times == 0:
         return _call_off(user_id, name, habit, week, bool(repeats))
+    over = week_is_over(now) and not done_days
+    if over and week == "this":
+        week = "next"
     drafts = [d for d in _drafts(user_id) if _same_name(d["name"], name)]
     open_draft = drafts[-1] if drafts else None
 
@@ -222,7 +253,7 @@ def propose(user_id: int, name: str, times: int, week: Optional[str] = None, rep
     elif open_draft:
         monday = open_draft["monday"]
     else:
-        monday = next_monday if habit and _on_to_next_week(user_id, habit, now) else this_monday
+        monday = next_monday if over or habit and _on_to_next_week(user_id, habit, now) else this_monday
     if repeats is None:
         if open_draft:
             repeats = open_draft["repeats"]
@@ -545,10 +576,15 @@ def _surplus(user_id: int, habit_id: int) -> Dict[str, Any]:
                                           {"text": "Keep it", "callback_data": "p:k:0"}]]}}]}
 
 
+def week_is_over(now: datetime) -> bool:
+    """On Sunday evening, plans are about the next week."""
+    return now.weekday() == 6 and now.hour >= 18
+
+
 def goal_users() -> List[tuple]:
     """(user_id, chat_id) of users with an 'every week' goal, on Sunday evening. Empty at any other time."""
     now = now_local()
-    if now.weekday() != 6 or now.hour < 18:
+    if now.weekday() != 6 or now.hour < 19:  # not before the question about the week
         return []
     with tx() as cur:
         cur.execute(

@@ -8,6 +8,7 @@ import threading
 from datetime import datetime, timedelta
 from typing import Dict, List, Optional, Tuple
 
+from app import checkin
 from app.agent import AgentFailed, run_agent
 from app.cards import card_list, expand_cards, listed_ids, page, todo_card
 from app.config import now_local
@@ -86,6 +87,12 @@ def _run(s) -> bool:
     if s["todo_title"]:  # a repeating chore: no AI call needed
         todo_service.repeat_todo(user_id, s["todo_title"], s["next_run_at"], s["instruction"])
         return True  # it is a due reminder now, sent next in this tick
+    if s["ask"]:
+        text = checkin.message(user_id, s["ask"], now_local())
+        if not send_message(chat_id, text):
+            return False
+        chat_history_service.add_chat_message(user_id, "assistant", text)  # so the answer has a question to belong to
+        return True
     todos, more = page(todo_service.actionable_todos(user_id), "/today")
     today = now_local().date()
     if s["checklist"]:
@@ -105,6 +112,8 @@ def _run(s) -> bool:
             said = f"*{s['name']}*"
             ids = [t["id"] for t in todos]
             text = f"{said}\n\n" + (card_list(todos) + more if todos else "Nothing due today.")
+        if now_local() - s["next_run_at"] > LATE:
+            text = f"This was for {s['next_run_at']:%H:%M}, but I was offline.\n\n{text}"
         for old in [k for k in _written if k[0] == s["id"]]:
             del _written[old]
         _written[key] = said, text, ids

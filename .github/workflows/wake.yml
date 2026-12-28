@@ -1,10 +1,12 @@
 # Backup for the morning start: wakes the server if the cron service could not.
 # After that the server keeps itself awake until midnight (app/keepalive.py).
+# GitHub starts scheduled runs hours late (6 to 7 in December 2026), so there are many, and each
+# checks the clock: one that comes at night does nothing, and the first after 08:00 wakes the server.
 name: Wake server
 on:
   schedule:
-    - cron: "35 2 * * *" # 08:05 IST
-    - cron: "5 3 * * *" # 08:35 IST
+    - cron: "7,27,47 17-23 * * *" # from 22:37 IST
+    - cron: "7,27,47 0-5 * * *" # to 11:17 IST
   workflow_dispatch:
 permissions: {}
 jobs:
@@ -12,4 +14,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - run: curl -fsS --max-time 90 --retry 6 --retry-delay 30 --retry-all-errors https://personal-agent-priy.onrender.com/
+      - run: |
+          hour=$(TZ=Asia/Kolkata date +%-H)
+          if [ "$hour" -lt 8 ]; then echo "Night, let it sleep"; exit 0; fi
+          curl -fsS --max-time 90 --retry 6 --retry-delay 30 --retry-all-errors https://personal-agent-priy.onrender.com/

@@ -9,7 +9,7 @@ from app.agent.registry import registry
 from app.cards import PAGE
 from app.agent.schemas import (
     AddMemoryArgs, AddScheduleArgs, AddTodoArgs, CreateHabitArgs, DeleteMemoryArgs, FindTodosArgs, HabitIdArgs, LogHabitArgs,
-    NoArgs, PlanSessionsArgs, ScheduleIdArgs, SetDayArgs, SetRoutineArgs, TodoIdArgs, UpdateScheduleArgs, UpdateTodoArgs,
+    NoArgs, PlanSessionsArgs, SavePlanArgs, ScheduleIdArgs, SetDayArgs, SetRoutineArgs, TodoIdArgs, UpdateScheduleArgs, UpdateTodoArgs,
 )
 from app.config import now_local
 from app.dates import parse_date, parse_time, past_days, resolve_day
@@ -177,6 +177,66 @@ def _what_fits(user_id: int, day: date) -> Dict[str, Any]:
     "The app picks the times and shows them with buttons; nothing is saved until the user taps.", PlanSessionsArgs)
 def plan_sessions_tool(user_id: int, **args):
     return plan_service.propose(user_id, **args)
+
+
+def _subject(title: str) -> frozenset:
+    """Equal for 'Finish 2 TOC lectures' and 'Complete TOC lectures'."""
+    return frozenset(w for w in todo_service.key_words(title) if not w.isdigit()) - {"finish", "complete"}
+
+
+@registry.register_tool(
+    "save_plan", "Save everything in the user's answer about today or next week, all items in one call.", SavePlanArgs)
+def save_plan_tool(user_id: int, items, minutes_a_day: Optional[int] = None, period: Optional[str] = "day"):
+    now = now_local()
+    today = now.date()
+    coming = plan_service.week_is_over(now) and period == "week"
+    start = today + timedelta(days=1) if coming else today
+    result: Dict[str, Any] = {"success": True, "todos": [], "_ui": []}
+    problems, clashes, single = [], [], []
+    for item in items:
+        if (item["times"] or 1) < 2:
+            single.append(item)
+            continue
+        plan = plan_service.propose(user_id, item["title"], item["times"], week="next" if coming else "this", minutes=item["minutes"])
+        result["_ui"] += plan.pop("_ui", [])
+        result.setdefault("sessions", []).append(plan)
+    open_todos = todo_service.find_todos(user_id, kind="task", limit=todo_service.EVERYTHING)
+    ready = []
+    for item in single:
+        try:
+            day = resolve_day(item["day"], today, after=start) if item["day"] else today if period == "day" else None
+            at = parse_time(item["time"])
+            if day and todo_service.is_past(day, at):
+                raise ValueError("that time has already passed")
+            named = _subject(item["title"])
+            old = next((t for t in open_todos if t["id"] == _id(item["todo_id"])), None) or next(
+                (t for t in open_todos if named and not t["habit_id"] and _subject(t["title"]) == named), None)
+            ready.append((item, day, at, old))
+        except ValueError as e:
+            problems.append(f"{item['title']}: {e}")
+    open_ended = [{"minutes": i["minutes"] or (old and old["minutes"]), "area": old["area"] if old else i["area"]} for i, day, _, old in ready if not day]
+    picked = iter(plan_service.spread(user_id, open_ended, minutes_a_day) if open_ended else [])
+    for item, day, at, old in ready:
+        day = day or next(picked)
+        values = {"due_date": str(day), "due_time": at and f"{at:%H:%M}", "minutes": item["minutes"]}
+        if old:
+            if not at and old["due_time"] and todo_service.is_past(day, old["due_time"]):
+                values["due_time"] = ""  # its old time is over, the day is what counts now
+            todo = todo_service.update_todo(user_id, old["id"], **values)
+        else:
+            todo = todo_service.add_todo(user_id, item["title"], kind=item["kind"], area=item["area"], **values)
+        saved = _saved(user_id, todo)
+        result["_ui"] += saved.pop("_ui", [])
+        t = saved.pop("todo")
+        result["todos"].append({"id": t["id"], "title": t["title"], "due": t["due"]})
+        clashes += [{"title": t["title"], **{k: v for k, v in saved.items() if k != "success"}}] if len(saved) > 1 else []
+    if problems:
+        result["not_saved"] = problems
+    if clashes:
+        result["check"] = clashes
+    result["success"] = bool(result["todos"] or result.get("sessions"))
+    result["message"] = "Saved: " + ", ".join(t["title"] for t in result["todos"]) if result["todos"] else "Nothing saved."
+    return result
 
 
 # --- schedules -----------------------------------------------------------------

@@ -130,6 +130,23 @@ class PlanSessionsArgs(BaseModel):
     done_days: Optional[str] = Field(None, description="Days already done this week, e.g. mon or today")
 
 
+class PlanItem(BaseModel):
+    title: str = Field(..., description="Short, action-first. Technical text exactly as written")
+    todo_id: Optional[ItemId] = Field(None, description="Its ID if it is already in OPEN TODOS")
+    day: Optional[str] = Field(None, description="Only if the user named one: today, wed or YYYY-MM-DD. Omit it otherwise, the app picks a day.")
+    time: Optional[str] = Field(None, description="HH:MM 24-hour, only if the user named a clock time")
+    minutes: Optional[int] = Field(None, ge=1, le=1440, description="Only if the user said how long it takes")
+    times: Optional[int] = Field(None, ge=1, le=7, description="For something to do on several days, e.g. 3 for 'DSA 3 times'")
+    kind: Optional[Literal["task", "event"]] = Field(None, description="event = at a set time with other people")
+    area: Optional[str] = Field(None, description="e.g. Work, Personal. Reuse existing ones.")
+
+
+class SavePlanArgs(BaseModel):
+    items: List[PlanItem] = Field(..., min_length=1, max_length=20)
+    minutes_a_day: Optional[int] = Field(None, ge=10, le=1440, description="Time they have each day, if they said: 90 for 'an hour and a half each evening'")
+    period: Optional[Literal["day", "week"]] = None
+
+
 class AddMemoryArgs(BaseModel):
     content: str = Field(..., description="One short fact in third person, e.g. 'Has a golden retriever named Bruno.' No todos, reminders, schedules or weekly hours.")
     importance: Optional[int] = Field(1, description="1 to 5")

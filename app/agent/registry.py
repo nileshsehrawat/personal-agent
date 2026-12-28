@@ -17,9 +17,22 @@ class Tool:
             "function": {
                 "name": name,
                 "description": description,
-                "parameters": {"required": [], **_clean_schema(args_schema.model_json_schema())},
+                "parameters": {"required": [], **_clean_schema(_inline(args_schema.model_json_schema()))},
             },
         }
+
+
+def _inline(schema: Dict[str, Any]) -> Dict[str, Any]:
+    """Puts nested models where they are used. Behind a $ref the models don't see their fields, and leave them out."""
+    models = schema.pop("$defs", {})
+
+    def fill(node: Any) -> Any:
+        if isinstance(node, list):
+            return [fill(n) for n in node]
+        if not isinstance(node, dict):
+            return node
+        return fill(models[node["$ref"].rsplit("/", 1)[-1]]) if "$ref" in node else {k: fill(v) for k, v in node.items()}
+    return fill(schema)
 
 
 def _clean_schema(schema: Any) -> Any:

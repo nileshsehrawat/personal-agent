@@ -9,7 +9,7 @@ habits, weekly plans and memories, and it knows when you are at work and when yo
 - **Reminders**: sent on the minute with Done / +1h / Tomorrow buttons. Events remind 30 minutes early.
 - **Your week**: tell it your office or sleep hours once, and "I'm off today" or "working till 9 on Monday" when a day differs. Free time is worked out in code (`app/planner.py`), never guessed by the model.
 - **Weekly goals**: "gym 4 times this week" offers the lightest days with free slots, and saves them when you tap. If a day changes and a session no longer fits, it offers a new time.
-- **Scheduled messages**: morning brief, evening check and weekly review by default. Times and contents change by asking in chat.
+- **Scheduled messages**: a morning question (what do you need to get done today?), an evening check, and a Sunday question about the week ahead. Answers become todos, spread over the free days. Times and contents change by asking in chat.
 - **Habits and memory**: streaks and progress; lasting facts are saved from ordinary chat, and a running summary keeps past conversations.
 - **Shortcuts that need no AI**: `/today`, `/week`, `/todos`, `/add`, `/done`, `/undo` and more, see `/start`.
 

@@ -267,7 +267,7 @@ class Planning(DbTest):
         self.assertNotIn("Drops", text)
         self.now = datetime(2027, 1, 3, 17, 0)
         self.add(2, week="next")
-        self.now = datetime(2027, 1, 3, 18, 5)
+        self.now = datetime(2027, 1, 3, 19, 5)
         before = len(self.sent)
         delivery.offer_next_week()
         self.assertEqual(len(self.sent), before)
@@ -278,7 +278,7 @@ class Planning(DbTest):
         self.add(3, repeats=True)
         self.now = datetime(2027, 1, 3, 17, 55)
         self.gym(3, week="next", prefer="morning")
-        self.now = datetime(2027, 1, 3, 18, 5)
+        self.now = datetime(2027, 1, 3, 19, 5)
         before = len(self.sent)
         delivery.offer_next_week()
         self.assertEqual(len(self.sent), before)
@@ -576,7 +576,7 @@ class Planning(DbTest):
         self.add(3, repeats=True)
         delivery.offer_next_week()
         self.assertEqual(self.sent, [])
-        self.now = datetime(2027, 1, 3, 18, 5)
+        self.now = datetime(2027, 1, 3, 19, 5)
         self.telegram_up = False
         delivery.offer_next_week()
         self.telegram_up = True
@@ -648,7 +648,7 @@ class Planning(DbTest):
         self.add(4, repeats=True)
         self.now = datetime(2027, 1, 3, 9, 0)
         tonight = self.rows()[-1]
-        self.now = datetime(2027, 1, 3, 18, 5)
+        self.now = datetime(2027, 1, 3, 19, 5)
         self.ts.update_todo(self.u, tonight["id"], due_time="20:30")
         delivery.offer_next_week()
         offer = buttons(self.sent[-1]["reply_markup"])[0][1]

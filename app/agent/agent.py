@@ -5,8 +5,9 @@ from typing import Any, Dict, List, Optional, Set
 
 from groq import APIStatusError, RateLimitError
 
+from app import checkin
 from app.agent import intent
-from app.agent.prompts import FORWARDED_RULES, RULES, SCHEDULED_RULES, get_context
+from app.agent.prompts import ANSWER_PERIODS, ANSWER_RULES, FORWARDED_RULES, RULES, SCHEDULED_RULES, get_context
 from app.agent.registry import registry
 from app.formatting import clean_reply, words
 from app.llm_service import complete
@@ -42,8 +43,10 @@ class Run:
     recent: str                 # what was said just before, by either side
     allowed: Set[str]           # tools
     ui: List[Dict[str, Any]]    # cards to show under the reply
+    asked: Optional[str] = None # the question this may answer, see app/checkin.py
     forward_seen: bool = False  # the chat the model sees holds someone else's words
     done: List[str] = field(default_factory=list)       # what was saved, for the user if the model fails later
+    saved: List[int] = field(default_factory=list)      # todos added or changed
     used: Set[str] = field(default_factory=set)         # tools that succeeded
 
 
@@ -71,19 +74,24 @@ def run_agent(user_message: str, user_id: int, scheduled: bool = False, forwarde
         history = _history(past["messages"])
         chat_history_service.add_chat_message(user_id, "user", user_message)
 
+    asked = None if forwarded else checkin.asked(past.get("messages", []))
+    # Sent as it is, a saved "remind me at 11:57" reads like a new request, and gets "Will do" for an answer
+    prompt = f"The time has come for this saved instruction. Write the text to send now.\n<instruction>{user_message}</instruction>" \
+        if scheduled else user_message
     messages = [
         {"role": "system", "content": SCHEDULED_RULES if scheduled else RULES},
         {"role": "system", "content": get_context(user_id, past["summary"], past["hours_since"])},
         *history,
         *([{"role": "system", "content": FORWARDED_RULES}] if forwarded else []),
-        {"role": "user", "content": user_message},
+        *([{"role": "system", "content": ANSWER_RULES.format(period=ANSWER_PERIODS[asked])}] if asked else []),
+        {"role": "user", "content": prompt},
     ]
-    allowed = SCHEDULED_TOOLS if scheduled else FORWARDED_TOOLS if forwarded else set(registry.names())
+    allowed = SCHEDULED_TOOLS if scheduled else FORWARDED_TOOLS if forwarded else set(registry.names()) - (set() if asked else {"save_plan"})
     said = [m["content"] for m in past.get("messages", []) if m["role"] == "user"]
     foreign = [text.startswith(chat_history_service.FORWARDED) for text in said]
     previous = said[-1] if said and not foreign[-1] else ""
     recent = "\n".join(m["content"] for m in past.get("messages", [])[-2:])
-    run = Run(user_id, user_message, previous, recent, allowed, ui, forward_seen=any(foreign))
+    run = Run(user_id, user_message, previous, recent, allowed, ui, forward_seen=any(foreign), asked=asked)
     try:
         reply = _loop(messages, run, len(history))
     except Exception as e:
@@ -93,6 +101,8 @@ def run_agent(user_message: str, user_id: int, scheduled: bool = False, forwarde
         if not scheduled:
             chat_history_service.add_chat_message(user_id, "assistant", message)
         raise AgentFailed(message) from None
+    if asked and run.saved and not any("todo_ids" in extra for extra in ui):
+        ui.append({"todo_ids": list(dict.fromkeys(run.saved))})
     if not scheduled:
         chat_history_service.add_chat_message(user_id, "assistant", reply)
     return reply
@@ -147,6 +157,10 @@ def _loop(messages, run: Run, history_length: int) -> str:
                 run.ui.extend(result.pop("_ui", []))
                 if result.get("success"):
                     run.used.add(call.function.name)
+                    if call.function.name in ("add_todo", "update_todo"):
+                        run.saved.append(result["todo"]["id"])
+                    if call.function.name == "save_plan":
+                        run.saved += [t["id"] for t in result["todos"]]
                     if call.function.name not in READ_TOOLS:
                         run.done.append(_describe(call.function.name, result))
             messages.append({"role": "tool", "tool_call_id": call.id, "content": json.dumps(result, ensure_ascii=False)})
@@ -183,6 +197,8 @@ def _run_tool(function, run: Run) -> Any:
         args = intent.check(run.message, name, args, previous=run.previous, recent=run.recent, due=due)
     except ValueError as e:
         return {"success": False, "message": str(e)}
+    if name == "save_plan":
+        args = {**args, "period": run.asked}
     result = registry.execute(name, args, run.user_id)
     if name in NOT_UNDOABLE and result.get("success") and "todo" not in result:
         try:

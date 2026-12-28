@@ -290,8 +290,11 @@ def init_db():
     """)
     _run_migration(conn, "reliable_delivery_v1", _reliable_delivery)
     _run_migration(conn, "planning_v1", PLANNING_SQL)
+    # ask: 'day' or 'week', a question from app/checkin.py instead of an instruction for the agent
+    _run_migration(conn, "schedules_ask_v1", "ALTER TABLE schedules ADD COLUMN IF NOT EXISTS ask TEXT CHECK (ask IN ('day', 'week'))")
     _run_migration(conn, "default_schedules_v1", _seed_existing_users)
     _run_migration(conn, "evening_check_v1", _add_evening_check)
+    _run_migration(conn, "ask_instead_of_brief_v1", _ask_instead_of_brief)
     conn.close()
 
 
@@ -409,6 +412,16 @@ def _add_evening_check(cursor):
     cursor.execute("SELECT id FROM users WHERE id NOT IN (SELECT user_id FROM schedules WHERE checklist)")
     for (user_id,) in cursor.fetchall():
         add_schedule(user_id, **EVENING_CHECK)
+
+
+def _ask_instead_of_brief(cursor):
+    """The morning brief and weekly review become questions, at the times the user has them now."""
+    from app.services.schedule_service import DEFAULT_SCHEDULES
+    new = {s["ask"]: s for s in DEFAULT_SCHEDULES if s.get("ask")}
+    for old, ask in (("morning brief", "day"), ("weekly review", "week")):
+        cursor.execute("""UPDATE schedules SET name = %s, instruction = %s, ask = %s, todo_buttons = FALSE
+                          WHERE lower(name) = %s AND todo_title IS NULL AND NOT checklist""",
+                       (new[ask]["name"], new[ask]["instruction"], ask, old))
 
 
 def _run_migration(conn, name, step):

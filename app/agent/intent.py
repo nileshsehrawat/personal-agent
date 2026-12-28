@@ -134,9 +134,20 @@ def check(message: str, tool: str, args: Dict[str, Any], now: Optional[datetime]
     message = plain(message)
     if tool == "set_routine" and args.get("kind") == "work" and args.get("days") == "daily" and not _WEEKEND.search(message):
         return {**args, "days": "weekdays"}  # "office 9 to 5:30 daily" does not mean Sunday
+    if tool == "save_plan" and isinstance(args.get("items"), list):
+        return {**args, "items": [_plan_item(message, item, now) for item in args["items"]]}
     if tool == "plan_sessions":
         return _which_week(message, plain(previous), args)
     return exact_reminder(message, tool, args, now, recent, due)
+
+
+def _plan_item(message: str, item: Any, now: Optional[datetime]) -> Any:
+    """'call Raj at 7', said at 9 in the morning, is 19:00."""
+    if not isinstance(item, dict) or not item.get("time") or item.get("day") not in (None, "", "today"):
+        return item
+    now = now or now_local()
+    fixed = exact_reminder(message, "add_todo", {"due_date": str(now.date()), "due_time": item["time"]}, now)
+    return {**item, "time": fixed["due_time"]} if fixed["due_date"] == str(now.date()) else item
 
 
 def exact_reminder(message: str, tool: str, args: Dict[str, Any], now: Optional[datetime] = None,
