@@ -7,10 +7,11 @@ from app.cards import card_list, grouped_cards, page, todo_card
 from app.config import now_local
 from app.formatting import literal
 from app.services import (
-    chat_history_service, habit_service, memory_service, plan_service, todo_service,
+    calendar_service, chat_history_service, habit_service, memory_service, plan_service, todo_service,
 )
 
 EVERYTHING = todo_service.EVERYTHING
+MAX_CALENDAR = 40
 
 
 @dataclass
@@ -44,7 +45,7 @@ def _start(user_id, args, username):
         "Fresh chat from here. Your todos and memories are still saved.\n\n"
         "Shortcuts that work even when the AI limit is used up:\n"
         "/today, /week, /todos, /add <title>, /done <id>, /del <id>, /undo\n"
-        "/habits, /addhabit <name>, /log <id>, /events\n"
+        "/calendar, /events, /habits, /addhabit <name>, /log <id>\n"
         "/memories, /addmemory <text>, /delmemory <id>"
     )
 
@@ -55,6 +56,9 @@ def _today(user_id, args, username):
     text = "📝 *Todos for today*\n" + (card_list(todos) + more if todos else "Nothing due today.")
     if events:
         text += "\n\n📅 *Upcoming events*\n" + card_list(events[:3]) + (f"\n\n{len(events) - 3} more in /events" if len(events) > 3 else "")
+    calendar = _calendar_lines(calendar_service.upcoming(user_id, 0), day_first=False)
+    if calendar:
+        text += "\n\n📱 *Calendar*\n" + calendar
     habits = _habit_lines(user_id)
     if habits:
         text += "\n\n🔥 *Habits*\n" + habits
@@ -69,7 +73,23 @@ def _week(user_id, args, username):
         text += "\n\n🎯 *Goals*\n" + "\n".join(goals)
     planned = [t for t in todo_service.find_todos(user_id, limit=100)
                if t["due_time"] and now.date() <= t["due_date"] < now.date() + timedelta(days=7) and (t["kind"] == "event" or t["habit_id"])]
-    return text + ("\n\n📅 *Planned*\n" + "\n".join(f"{t['due_date']:%a} {t['due_time']:%H:%M} {literal(t['title'])}" for t in planned) if planned else "")
+    if planned:
+        text += "\n\n📅 *Planned*\n" + "\n".join(f"{t['due_date']:%a} {t['due_time']:%H:%M} {literal(t['title'])}" for t in planned)
+    calendar = _calendar_lines(calendar_service.upcoming(user_id, 6))
+    return text + (f"\n\n📱 *Calendar*\n{calendar}" if calendar else "")
+
+
+def _calendar_lines(events, day_first: bool = True) -> str:
+    lines = [f"{calendar_service.when(e, day_first)} {literal(e['title'])}" for e in events[:MAX_CALENDAR]]
+    return "\n".join(lines + ([f"and {len(events) - MAX_CALENDAR} more"] if len(events) > MAX_CALENDAR else []))
+
+
+def _calendar(user_id, args, username):
+    problem = calendar_service.problem(user_id)
+    if not calendar_service.is_connected(user_id):
+        return problem or "Your iPhone calendar isn't connected."
+    lines = _calendar_lines(calendar_service.upcoming(user_id, 14))
+    return "📱 *Your calendar, next 2 weeks*\n" + (lines or "Nothing in it.") + (f"\n\n{problem}" if problem else "")
 
 
 def _todos(user_id, args, username):
@@ -155,7 +175,7 @@ def _del_memory(user_id, args, username):
 
 
 _COMMANDS: Dict[str, Callable] = {
-    "/start": _start, "/today": _today, "/week": _week, "/todos": _todos, "/tasks": _todos, "/events": _events,
+    "/start": _start, "/today": _today, "/week": _week, "/todos": _todos, "/tasks": _todos, "/events": _events, "/calendar": _calendar,
     "/add": _add, "/addtask": _add, "/done": _done, "/del": _delete, "/deltask": _delete, "/undo": _undo,
     "/habits": _habits, "/addhabit": _add_habit, "/log": _log,
     "/memories": _memories, "/addmemory": _add_memory, "/delmemory": _del_memory,

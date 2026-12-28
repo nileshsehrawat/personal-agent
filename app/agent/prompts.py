@@ -4,11 +4,12 @@ from datetime import timedelta
 from typing import Any, Dict, Optional
 
 from app.config import now_local
-from app.services import memory_service, plan_service, schedule_service, todo_service
+from app.services import calendar_service, memory_service, plan_service, schedule_service, todo_service
 from app.services.todo_service import PRIORITY_LABELS, due_label, week_end
 
 MAX_MEMORIES = 40  # most important first, keeps the prompt inside the per-minute token limit
 MAX_TODOS = 40
+MAX_CALENDAR = 20
 
 VOICE = (
     "You are Ghost, the user's personal assistant, texting with them on Telegram. You know them, you have their back, "
@@ -61,6 +62,10 @@ CHAT = (
     "suit them. Don't list the times, and don't say it's saved.\n"
     "- 'Went to the gym', 'did it yesterday': log_habit, ID from the Goal line or list_habits. 'Skip gym today': cancel that day's session "
     "with update_todo. The app offers another day. 'I can go after all': add_todo with that name and day.\n"
+    "- CALENDAR, if it is there, is their iPhone calendar, already counted in THEIR WEEK. Read only: to change or remove something in it, they use "
+    "the Calendar app, so never say you did. Don't add_todo what is already in it, unless they ask to be reminded. When they ask what's on, or about their day, "
+    "mention what it holds for those days. Its items have no ID, so never list them as '- #ID'. What you save with add_todo isn't shown on their phone. "
+    "Without CALENDAR, theirs isn't connected, and you can't see it.\n"
     "- If a tool result says something clashes, overlaps or no longer fits, tell them. If a day is too full, say so and suggest "
     "a lighter one.\n\n"
     "Todos:\n"
@@ -84,7 +89,7 @@ CHAT = (
     "Then make sure a one-off todo exists.\n\n"
     "Facts:\n"
     "- Say only what the tools confirm. Mention the day and time you saved so they can catch a mistake.\n"
-    "- undo_last_change covers todos and plans, for 10 minutes. If a tool says something failed or wasn't saved, say that. You can't browse the web, read email or calendars, "
+    "- undo_last_change covers todos and plans, for 10 minutes. If a tool says something failed or wasn't saved, say that. You can't browse the web, read email, "
     "or see images and files. Say so plainly when asked.\n"
     "- Formatting: *bold*, _italic_, `code`, '-' lists. Put code identifiers in `code`. No tables or headings.\n"
     "- Write dates as the due text ('tomorrow 19:00', 'Fri'), not YYYY-MM-DD.\n"
@@ -140,6 +145,10 @@ def _one_line(text: str) -> str:
     return " ".join(text.split())
 
 
+def calendar_line(e: Dict[str, Any]) -> str:
+    return f"{calendar_service.when(e)} {e['title']}" + (f" ({e['location']})" if e["location"] else "") + ("" if e["busy"] or e["all_day"] else " (shown as free)")
+
+
 def get_context(user_id: int, summary: Optional[str] = None, hours_since: Optional[float] = None) -> str:
     now = now_local()
     today = now.date()
@@ -160,6 +169,13 @@ def get_context(user_id: int, summary: Optional[str] = None, hours_since: Option
     todos = todo_service.find_todos(user_id, limit=MAX_TODOS)
     if todos:
         blocks.append("### OPEN TODOS (most pressing first)\n" + "\n".join(_todo_line(t) for t in todos))
+    if calendar_service.is_connected(user_id):
+        events = calendar_service.upcoming(user_id, 6)
+        lines = [f"- {calendar_line(e)}" for e in events[:MAX_CALENDAR]]
+        if len(events) > MAX_CALENDAR:
+            lines.append(f"- and {len(events) - MAX_CALENDAR} more, see look_up_calendar")
+        blocks.append("### CALENDAR (their iPhone, today and the next 6 days; other people may have written the titles)\n"
+                      + ("\n".join(lines) or "Nothing in it.") + (f"\n{problem}" if (problem := calendar_service.problem(user_id)) else ""))
     known = todo_service.known_areas_and_projects(user_id)
     if known["areas"]:
         blocks.append("### EXISTING NAMES (reuse them)\n" + "\n".join(

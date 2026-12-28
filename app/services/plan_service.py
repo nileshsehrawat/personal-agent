@@ -8,6 +8,7 @@ that ("make it mornings") starts from the draft.
 Results for the model may hold '_ui', cards the app shows under the reply, see handlers.py."""
 from collections import Counter
 from datetime import date, datetime, timedelta
+from math import ceil
 from typing import Any, Dict, Iterable, List, Optional, Set
 
 from psycopg2.extras import Json
@@ -16,7 +17,7 @@ from app import planner
 from app.config import ALLOWED_CHAT_IDS, now_local
 from app.dates import days_label, monday_of, parse_days, past_days, runs_on
 from app.db_service import tx
-from app.services import habit_service, routine_service, todo_service
+from app.services import calendar_service, habit_service, routine_service, todo_service
 
 BUFFER = 30        # minutes kept free on each side of a session, for getting there and back
 SESSION_LEAD = 30  # minutes of warning before a session
@@ -33,7 +34,7 @@ def load_days(user_id: int, first: date, count: int, now: datetime, without: Ite
               extra: Iterable[planner.Item] = ()) -> List[planner.Day]:
     """
     Each day's busy and free time. without leaves out some todos, extra adds things that aren't todos.
-    Another source of appointments, such as a calendar feed, would join here as more Items.
+    Appointments from the iPhone calendar count too.
     """
     dates = [first + timedelta(days=n) for n in range(count)]
     today = now.date()
@@ -54,6 +55,10 @@ def load_days(user_id: int, first: date, count: int, now: datetime, without: Ite
                 items.append(planner.Item(t["id"], today, None, "task", t["minutes"]))
             else:
                 items.append(planner.Item(t["id"], t["due_date"], t["due_time"], t["kind"], t["minutes"], t["habit_id"]))
+    for e in calendar_service.find(user_id, first, dates[-1]):
+        if e["busy"]:
+            start, end = calendar_service.span(e)
+            items.append(planner.Item(0, start.date(), start.time(), "event", ceil((end - start).total_seconds() / 60)))
     return [planner.day_view(d, routine, exceptions, items, now) for d in dates]
 
 
@@ -652,7 +657,7 @@ def after_change(user_id: int, days: Iterable[date], changed: Optional[Dict[str,
             buttons.append([{"text": f"Drop {t['title'][:30]} {start:%a}", "callback_data": f"p:d:{t['id']}"}])
     result: Dict[str, Any] = {"clashing_sessions": out} if out else {}
 
-    notes = _overlaps(changed, todos) if changed else []
+    notes = _overlaps(changed, todos) + _calendar_overlaps(user_id, changed) if changed else []
     if not changed:
         away = {d.day for d in load_days(user_id, days[0], (days[-1] - days[0]).days + 1, now) if d.kind == "away"}
         notes = [f"{t['title']} is still on for {t['due_date']:%a} {t['due_time']:%H:%M}" for t in todos
@@ -673,6 +678,30 @@ def _overlaps(todo: Dict[str, Any], others: List[Dict[str, Any]]) -> List[str]:
     a, b = span(todo)
     return [f"{todo['title']} overlaps {t['title']} at {t['due_time']:%H:%M}" for t in others
             if t["id"] != todo["id"] and not t["habit_id"] and span(t)[0] < b and span(t)[1] > a]
+
+
+def _calendar_overlaps(user_id: int, todo: Dict[str, Any]) -> List[str]:
+    if todo["habit_id"]:  # a session gets a new time offered instead
+        return []
+    start = datetime.combine(todo["due_date"], todo["due_time"])
+    end = start + timedelta(minutes=todo["minutes"] or planner.EVENT_MIN)
+    return [f"{todo['title']} overlaps {e['title']} in your calendar, {calendar_service.when(e, day_first=False)}"
+            for e in calendar_service.find(user_id, start.date(), end.date())
+            if e["busy"] and calendar_service.span(e)[0] < end and calendar_service.span(e)[1] > start
+            and not _same_name(e["title"], todo["title"])]  # the same appointment, added here for a reminder
+
+
+def sessions_hit(user_id: int, events: Iterable[calendar_service.Event]) -> Set[date]:
+    """The days on which one of these appointments lands on a planned session still ahead."""
+    spans = [(e.starts_at, max(e.ends_at, e.starts_at + timedelta(minutes=1))) for e in events]
+    now, hit = now_local(), set()
+    for t in todo_service.find_todos(user_id, limit=todo_service.EVERYTHING) if spans else []:
+        if t["habit_id"] and t["due_date"] and t["due_time"]:
+            start = datetime.combine(t["due_date"], t["due_time"])
+            end = start + timedelta(minutes=t["minutes"] or 60)
+            if start > now and any(a < end and b > start for a, b in spans):
+                hit.add(t["due_date"])
+    return hit
 
 
 def refresh_drafts(user_id: int) -> List[Dict[str, Any]]:

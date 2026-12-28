@@ -12,13 +12,13 @@ from app.agent.registry import registry
 from app.formatting import clean_reply, words
 from app.llm_service import complete
 from app.logs import log_failure
-from app.services import chat_history_service, todo_service
+from app.services import calendar_service, chat_history_service, todo_service
 
 logger = logging.getLogger(__name__)
 
 # Scheduled messages may only read, so a brief can never change the user's data
 SCHEDULED_TOOLS = {"find_todos", "list_habits"}
-READ_TOOLS = SCHEDULED_TOOLS | {"list_schedules", "plan_sessions"}
+READ_TOOLS = SCHEDULED_TOOLS | {"list_schedules", "plan_sessions", "look_up_calendar"}
 # A forwarded message holds someone else's words, so it can be saved but can't change or delete anything
 FORWARDED_TOOLS = SCHEDULED_TOOLS | {"add_todo"}
 # Undo covers todos and plans. For these it has to say so, instead of reverting the message before
@@ -87,6 +87,8 @@ def run_agent(user_message: str, user_id: int, scheduled: bool = False, forwarde
         {"role": "user", "content": prompt},
     ]
     allowed = SCHEDULED_TOOLS if scheduled else FORWARDED_TOOLS if forwarded else set(registry.names()) - (set() if asked else {"save_plan"})
+    if "look_up_calendar" in allowed and not calendar_service.is_connected(user_id):
+        allowed.discard("look_up_calendar")
     said = [m["content"] for m in past.get("messages", []) if m["role"] == "user"]
     foreign = [text.startswith(chat_history_service.FORWARDED) for text in said]
     previous = said[-1] if said and not foreign[-1] else ""

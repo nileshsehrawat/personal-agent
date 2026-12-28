@@ -295,6 +295,7 @@ def init_db():
     _run_migration(conn, "default_schedules_v1", _seed_existing_users)
     _run_migration(conn, "evening_check_v1", _add_evening_check)
     _run_migration(conn, "ask_instead_of_brief_v1", _ask_instead_of_brief)
+    _run_migration(conn, "calendar_v1", CALENDAR_SQL)
     conn.close()
 
 
@@ -397,6 +398,28 @@ PLANNING_SQL = """
         drop_ids INTEGER[] NOT NULL,
         created_at TIMESTAMP NOT NULL
     );
+"""
+
+# Copies of the user's iCloud calendars, replaced as a whole on each round. feed: a hash of the link, which itself is
+# never stored. ends_at is exclusive. ok_at: the last time the calendar came through.
+CALENDAR_SQL = """
+    CREATE TABLE IF NOT EXISTS calendar_feeds (
+        feed TEXT PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+        added_at TIMESTAMP NOT NULL,
+        ok_at TIMESTAMP
+    );
+    CREATE TABLE IF NOT EXISTS calendar_events (
+        id BIGSERIAL PRIMARY KEY,
+        feed TEXT NOT NULL REFERENCES calendar_feeds (feed) ON DELETE CASCADE,
+        title TEXT NOT NULL,
+        location TEXT,
+        starts_at TIMESTAMP NOT NULL,
+        ends_at TIMESTAMP NOT NULL,
+        all_day BOOLEAN NOT NULL,
+        busy BOOLEAN NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS calendar_events_feed ON calendar_events (feed, starts_at);
 """
 
 

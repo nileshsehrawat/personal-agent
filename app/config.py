@@ -37,6 +37,9 @@ API_KEY = os.getenv("API_KEY")
 # Sent by the external cron service in X-Cron-Secret when it calls /cron/tick.
 CRON_SECRET = os.getenv("CRON_SECRET")
 
+# iCloud "Public Calendar" links, comma-separated. Whoever has one can read that calendar, so treat them like passwords.
+CALENDAR_ICS_URLS = [u.strip() for u in os.getenv("CALENDAR_ICS_URLS", "").split(",") if u.strip()]
+
 # Render sets this. Used to keep the free server awake from ACTIVE_FROM_HOUR until midnight, local time.
 PUBLIC_URL = os.getenv("RENDER_EXTERNAL_URL", "")
 ACTIVE_FROM_HOUR = int(os.getenv("ACTIVE_FROM_HOUR", "8"))

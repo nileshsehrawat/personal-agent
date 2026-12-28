@@ -13,7 +13,8 @@ _chats = itertools.count(7001)
 NOW = datetime(2026, 12, 28, 8, 0)  # a Monday
 CLOCKED = ["app.services.todo_service", "app.services.schedule_service", "app.services.habit_service", "app.services.plan_service",
            "app.services.maintenance", "app.agent.prompts", "app.agent.tools", "app.agent.intent", "app.agent.digest",
-           "app.cards", "app.commands", "app.delivery", "app.handlers", "app.inbox", "app.keepalive"]
+           "app.cards", "app.commands", "app.delivery", "app.handlers", "app.inbox", "app.keepalive",
+           "app.calendar_feed", "app.services.calendar_service"]
 
 
 @unittest.skipUnless(TEST_DB, "TEST_DATABASE_URL not set")
@@ -30,6 +31,7 @@ class DbTest(unittest.TestCase):
 
     def setUp(self):
         import app.handlers  # noqa: F401  loads everything that has a clock
+        import app.calendar_feed  # noqa: F401
         import app.keepalive  # noqa: F401
         from app import delivery, telegram_service
         from app.db_service import tx

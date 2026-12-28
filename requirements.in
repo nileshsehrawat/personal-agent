@@ -6,3 +6,5 @@ certifi
 pydantic
 python-dotenv
 requests
+icalendar
+recurring-ical-events

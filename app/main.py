@@ -21,7 +21,7 @@ if setup_problems():
     logger.critical(f"Not starting. Set these environment variables: {', '.join(setup_problems())}")
     raise SystemExit(1)
 
-from app import delivery, inbox, keepalive
+from app import calendar_feed, delivery, inbox, keepalive
 from app.api import api, same_secret
 from app.config import ALLOWED_CHAT_IDS, API_KEY, CRON_SECRET, TELEGRAM_WEBHOOK_SECRET, now_local
 from app.db_service import close_idle, init_db
@@ -41,6 +41,7 @@ async def lifespan(_: FastAPI):
     stop = threading.Event()
     workers = inbox.start(stop)
     keepalive.start(stop)
+    calendar_feed.start(stop)
     yield
     stop.set()
     inbox.finish_up()
@@ -85,6 +86,7 @@ def root():
         # If last_cron stays empty, the cron service is not getting through
         "started": f"{STARTED_AT:%Y-%m-%d %H:%M}",
         "last_cron": f"{_last_cron_at:%Y-%m-%d %H:%M}" if _last_cron_at else None,
+        "calendar": calendar_feed.status,
     }
 
 

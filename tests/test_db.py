@@ -163,7 +163,7 @@ class Connections(DbTest):
         from app import inbox, main
         self.addCleanup(inbox._stopping.clear)  # or later tests would find the inbox stopped
         pid = self.pid()
-        with patch.object(main.keepalive, "start"), TestClient(main.app):
+        with patch.object(main.keepalive, "start"), patch.object(main.calendar_feed, "start"), TestClient(main.app):
             self.assertTrue(self.db._idle)
         self.assertEqual(self.db._idle, [])
         self.assertNotEqual(self.pid(), pid)

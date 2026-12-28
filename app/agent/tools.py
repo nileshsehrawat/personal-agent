@@ -5,20 +5,22 @@ import logging
 from datetime import date, timedelta
 from typing import Any, Dict, Optional
 
+from app.agent.prompts import calendar_line
 from app.agent.registry import registry
 from app.cards import PAGE
 from app.agent.schemas import (
     AddMemoryArgs, AddScheduleArgs, AddTodoArgs, CreateHabitArgs, DeleteMemoryArgs, FindTodosArgs, HabitIdArgs, LogHabitArgs,
-    NoArgs, PlanSessionsArgs, SavePlanArgs, ScheduleIdArgs, SetDayArgs, SetRoutineArgs, TodoIdArgs, UpdateScheduleArgs, UpdateTodoArgs,
+    LookUpCalendarArgs, NoArgs, PlanSessionsArgs, SavePlanArgs, ScheduleIdArgs, SetDayArgs, SetRoutineArgs, TodoIdArgs, UpdateScheduleArgs, UpdateTodoArgs,
 )
 from app.config import now_local
 from app.dates import parse_date, parse_time, past_days, resolve_day
 from app.logs import log_failure
-from app.services import chat_history_service, habit_service, memory_service, plan_service, routine_service, schedule_service, todo_service
+from app.services import calendar_service, chat_history_service, habit_service, memory_service, plan_service, routine_service, schedule_service, todo_service
 
 logger = logging.getLogger(__name__)
 
 LONG_NOTE = 300
+DAYS_AHEAD = calendar_service.DAYS_AHEAD
 
 
 def _id(value) -> int:
@@ -132,6 +134,23 @@ def undo_tool(user_id: int):
     if not result:
         return {"success": False, "message": "Nothing to undo from the last 10 minutes."}
     return {"success": True, "message": result}
+
+
+# --- calendar ----------------------------------------------------------------
+
+@registry.register_tool("look_up_calendar", "The user's iPhone calendar on other days than the ones under CALENDAR, up to 60 days ahead. Read only.",
+                        LookUpCalendarArgs)
+def look_up_calendar_tool(user_id: int, first_day: str, last_day: Optional[str] = None):
+    today = now_local().date()
+    first = resolve_day(first_day, today)
+    last = max(first, resolve_day(last_day, today, after=first)) if last_day else first
+    if last < today or first > today + timedelta(days=DAYS_AHEAD):
+        return {"success": False, "message": f"Only today to {today + timedelta(days=DAYS_AHEAD):%d %b} is known."}
+    events = calendar_service.find(user_id, first, last)
+    result = {"success": True, "count": len(events), "events": [calendar_line(e) for e in events[:PAGE]]}
+    if last > today + timedelta(days=DAYS_AHEAD):
+        result["tell_user"] = f"Nothing after {today + timedelta(days=DAYS_AHEAD):%d %b} is known yet."
+    return result
 
 
 # --- planning ----------------------------------------------------------------

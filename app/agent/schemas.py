@@ -41,6 +41,11 @@ class FindTodosArgs(BaseModel):
     tag: Optional[str] = None
 
 
+class LookUpCalendarArgs(BaseModel):
+    first_day: str = Field(..., description="today, tomorrow, a weekday, '20 jan' or YYYY-MM-DD")
+    last_day: Optional[str] = Field(None, description="Omit for one day")
+
+
 class UpdateTodoArgs(BaseModel):
     todo_id: ItemId
     title: Optional[str] = None

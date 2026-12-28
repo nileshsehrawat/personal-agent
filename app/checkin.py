@@ -1,10 +1,10 @@
 """The questions that open the day and the week. The user says what the plan is; the app only adds what they
 already put on those days. Written in code: no AI call, and nothing old can slip in."""
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
 from typing import Any, Dict, List, Optional
 
 from app.formatting import literal
-from app.services import todo_service
+from app.services import calendar_service, todo_service
 from app.services.todo_service import week_end
 
 MAX_LINES = 8
@@ -44,12 +44,24 @@ def message(user_id: int, ask: str, now: datetime) -> str:
         text = hello + _DAY[today.toordinal() % len(_DAY)]
     planned = [t for t in todo_service.find_todos(user_id, limit=todo_service.EVERYTHING)
                if t["due_date"] and first <= t["due_date"] <= last]
-    if not planned:
-        return text
+    rows = [(t["due_date"], t["due_time"], t["title"]) for t in planned]
+    known = {(day, at, todo_service.key_words(title)) for day, at, title in rows}
+    for e in calendar_service.find(user_id, first, last):
+        if ask == "day" and calendar_service.span(e)[1] <= now:
+            continue
+        day = max(first, e["starts_at"].date())  # one that began earlier is still on
+        at = None if e["all_day"] or e["starts_at"].date() < first else e["starts_at"].time()
+        if (day, at, todo_service.key_words(e["title"])) not in known:  # also added here, for a reminder
+            rows.append((day, at, e["title"]))
+    problem = calendar_service.problem(user_id)
+    end = f"\n\n{problem}" if problem else ""
+    if not rows:
+        return text + end
+    rows.sort(key=lambda r: (r[0], r[1] is None, r[1] or time()))
     lines = []
-    for t in planned[:MAX_LINES]:
-        when = ([f"{t['due_date']:%a}"] if ask == "week" else []) + ([f"{t['due_time']:%H:%M}"] if t["due_time"] else [])
-        lines.append("- " + " ".join([*when, literal(t["title"])]))
-    if len(planned) > MAX_LINES:
-        lines.append(f"- and {len(planned) - MAX_LINES} more")
-    return f"{text}\n\nAlready planned:\n" + "\n".join(lines)
+    for day, at, title in rows[:MAX_LINES]:
+        when = ([f"{day:%a}"] if ask == "week" else []) + ([f"{at:%H:%M}"] if at else [])
+        lines.append("- " + " ".join([*when, literal(title)]))
+    if len(rows) > MAX_LINES:
+        lines.append(f"- and {len(rows) - MAX_LINES} more")
+    return f"{text}\n\nAlready planned:\n" + "\n".join(lines) + end
