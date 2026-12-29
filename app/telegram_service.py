@@ -121,6 +121,11 @@ def checklist_keyboard(todos: List[Dict[str, Any]], today: date) -> Optional[Dic
     return {"inline_keyboard": rows}
 
 
+def with_stop(markup: Optional[Dict[str, Any]], schedule_id: int) -> Dict[str, Any]:
+    """Under a repeating message, so one that isn't wanted any more takes one tap to end."""
+    return {"inline_keyboard": (markup or {}).get("inline_keyboard", []) + [[_button("Stop sending this", f"s:p:{schedule_id}")]]}
+
+
 def _without_colors(markup: Dict[str, Any]) -> Dict[str, Any]:
     return {"inline_keyboard": [[{k: v for k, v in b.items() if k != "style"} for b in row]
                                 for row in markup["inline_keyboard"]]}

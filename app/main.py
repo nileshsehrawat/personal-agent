@@ -9,6 +9,7 @@ from typing import Optional
 
 from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import HTMLResponse, Response
 
 from app.config import setup_problems
 
@@ -21,7 +22,7 @@ if setup_problems():
     logger.critical(f"Not starting. Set these environment variables: {', '.join(setup_problems())}")
     raise SystemExit(1)
 
-from app import calendar_feed, delivery, inbox, keepalive
+from app import calendar_feed, calendar_out, delivery, inbox, keepalive
 from app.api import api, same_secret
 from app.config import ALLOWED_CHAT_IDS, API_KEY, CRON_SECRET, TELEGRAM_WEBHOOK_SECRET, now_local
 from app.db_service import close_idle, init_db
@@ -31,6 +32,7 @@ MAX_CONNECTIONS = 200  # so a flood can't use up the free server's memory
 FINISH_SECONDS = 20  # Render allows 30 between asking a server to stop and killing it
 STARTED_AT = now_local()
 _last_cron_at = None
+calendar_out.keep_out_of_logs()
 
 if not CRON_SECRET:
     logger.warning("CRON_SECRET IS NOT SET: /cron/tick is off, so nothing but the server itself keeps it awake and on time.")
@@ -124,6 +126,19 @@ def _read(update):
         return "message", {"chat_id": sender, "text": text, "username": chat.get("first_name") or chat.get("username"),
                            "forwarded": "forward_origin" in message}
     return None, None
+
+
+@app.api_route("/calendar/{token}", methods=["GET", "HEAD"])
+def calendar(token: str):
+    """The user's todos for their iPhone: a page to subscribe from, and with .ics the calendar itself. The token is the key."""
+    feed = token.endswith(".ics")
+    token = token.removesuffix(".ics")
+    user_id = calendar_out.owner(token, fetched=feed)
+    if not user_id:
+        raise HTTPException(status_code=404, detail="Not found")
+    headers = {"Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer", "X-Robots-Tag": "noindex"}
+    return Response(calendar_out.build(user_id), media_type="text/calendar", headers=headers) if feed else \
+        HTMLResponse(calendar_out.page(token), headers=headers)
 
 
 @app.api_route("/cron/tick", methods=["GET", "POST"])

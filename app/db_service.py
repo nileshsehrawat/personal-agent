@@ -296,6 +296,13 @@ def init_db():
     _run_migration(conn, "evening_check_v1", _add_evening_check)
     _run_migration(conn, "ask_instead_of_brief_v1", _ask_instead_of_brief)
     _run_migration(conn, "calendar_v1", CALENDAR_SQL)
+    # calendar_token: the secret part of the address the iPhone reads todos from, see app/calendar_out.py
+    _run_migration(conn, "calendar_out_v1", """
+        ALTER TABLE users
+            ADD COLUMN IF NOT EXISTS calendar_token TEXT UNIQUE,
+            ADD COLUMN IF NOT EXISTS calendar_seen_at TIMESTAMP""")
+    # A one-off from the first day of testing that was saved as a daily message
+    _run_migration(conn, "drop_test_reminder_v1", "DELETE FROM schedules WHERE lower(name) = 'bot test reminder' AND todo_title IS NULL")
     conn.close()
 
 

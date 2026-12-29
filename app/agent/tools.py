@@ -198,11 +198,6 @@ def plan_sessions_tool(user_id: int, **args):
     return plan_service.propose(user_id, **args)
 
 
-def _subject(title: str) -> frozenset:
-    """Equal for 'Finish 2 TOC lectures' and 'Complete TOC lectures'."""
-    return frozenset(w for w in todo_service.key_words(title) if not w.isdigit()) - {"finish", "complete"}
-
-
 @registry.register_tool(
     "save_plan", "Save everything in the user's answer about today or next week, all items in one call.", SavePlanArgs)
 def save_plan_tool(user_id: int, items, minutes_a_day: Optional[int] = None, period: Optional[str] = "day"):
@@ -227,9 +222,9 @@ def save_plan_tool(user_id: int, items, minutes_a_day: Optional[int] = None, per
             at = parse_time(item["time"])
             if day and todo_service.is_past(day, at):
                 raise ValueError("that time has already passed")
-            named = _subject(item["title"])
+            named = todo_service.subject(item["title"])
             old = next((t for t in open_todos if t["id"] == _id(item["todo_id"])), None) or next(
-                (t for t in open_todos if named and not t["habit_id"] and _subject(t["title"]) == named), None)
+                (t for t in open_todos if named and not t["habit_id"] and todo_service.subject(t["title"]) == named), None)
             ready.append((item, day, at, old))
         except ValueError as e:
             problems.append(f"{item['title']}: {e}")

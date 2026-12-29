@@ -91,9 +91,23 @@ def is_past(due_date, due_time) -> bool:
 _FILLER = {"a", "an", "the", "my", "to", "for", "at", "and", "go", "going", "hit", "do", "doing", "get", "some"}
 
 
+FINISHED_WITHIN = timedelta(hours=36)
+
+
 def key_words(title: str) -> frozenset:
     """The words that identify a todo: 'Hit the gym' and 'Go to the gym' are both {'gym'}."""
     return frozenset(words(title)) - _FILLER
+
+
+def subject(title: str) -> frozenset:
+    """Equal for 'Finish 2 TOC lectures' and 'Complete TOC lectures'."""
+    return frozenset(w for w in key_words(title) if not w.isdigit()) - {"finish", "complete"}
+
+
+def just_finished(user_id: int, title: Optional[str] = None, limit: int = 20) -> List[Dict[str, Any]]:
+    """What was completed in the last day and a half, latest first. title: only todos about the same thing."""
+    done = [t for t in find_todos(user_id, status="done", limit=limit) if t["completed_at"] >= now_local() - FINISHED_WITHIN]
+    return done if title is None else [t for t in done if subject(title) and subject(t["title"]) == subject(title)]
 
 
 def week_end(today: date) -> date:

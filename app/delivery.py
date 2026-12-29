@@ -15,7 +15,7 @@ from app.config import now_local
 from app.formatting import literal
 from app.logs import log_failure
 from app.services import chat_history_service, maintenance, plan_service, schedule_service, todo_service
-from app.telegram_service import checklist_keyboard, send_message, todo_keyboard
+from app.telegram_service import checklist_keyboard, send_message, todo_keyboard, with_stop
 
 logger = logging.getLogger(__name__)
 
@@ -119,7 +119,7 @@ def _run(s) -> bool:
         _written[key] = said, text, ids
     said, text, ids = _written[key]
     listed = [t for t in todo_service.get_todos(user_id, ids) if t["kind"] == "task" and t["status"] in todo_service.OPEN_STATUSES]
-    if not send_message(chat_id, text, reply_markup=checklist_keyboard(listed, today) if s["todo_buttons"] else None):
+    if not send_message(chat_id, text, reply_markup=with_stop(checklist_keyboard(listed, today) if s["todo_buttons"] else None, s["id"])):
         return False
     del _written[key]
     chat_history_service.add_chat_message(user_id, "assistant", said)

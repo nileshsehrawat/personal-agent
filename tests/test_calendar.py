@@ -252,7 +252,7 @@ class Connected(DbTest):
         self.assertNotIn("calendar", str(add_todo_tool(self.u, title="Dentist", **{**at, "due_time": "15:00"})))
 
     def test_commands(self):
-        self.assertIn("isn't connected", self.say("/calendar")["text"])
+        self.assertIn("Not added yet", self.say("/calendar")["text"])
         self.sync(timed("Lunch", "20261228", "1300", "1400"), timed("Dentist", "20261230", "1500", "1600"),
                   "SUMMARY:Goa\nDTSTART;VALUE=DATE:20270101\nDTEND;VALUE=DATE:20270104")
         today, week, both = (self.say(c)["text"] for c in ("/today", "/week", "/calendar"))

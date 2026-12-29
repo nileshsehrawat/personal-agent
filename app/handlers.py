@@ -15,7 +15,7 @@ from app.cards import card_list, expand_cards, listed_ids, without_lists
 from app.commands import run_command
 from app.config import now_local
 from app.logs import log_failure
-from app.services import plan_service, todo_service, user_service
+from app.services import plan_service, schedule_service, todo_service, user_service
 from app.telegram_service import (
     answer_callback, checklist_ids, checklist_keyboard, edit_buttons, is_left_today, send_message, send_typing,
     without_rows,
@@ -78,7 +78,7 @@ def _answer(message: Dict[str, Any]) -> List[Reply]:
         with todo_service.user_action():
             answer = run_command(text, user_id, message.get("username")) if text.startswith("/") and not forwarded else None
             if answer:
-                return [_reply(answer.text, _checklist(user_id, answer.todo_ids, open_only=True))]
+                return [_reply(answer.text, answer.keyboard or _checklist(user_id, answer.todo_ids, open_only=True))]
             return _chat(chat_id, user_id, text, forwarded)
     except Exception as e:
         log_failure(logger, "Message failed", e)
@@ -130,11 +130,11 @@ def on_interrupted(message: Dict[str, Any]) -> bool:
 
 def on_tap(tap: Dict[str, Any]) -> None:
     """
-    callback_data is '<group>:<action>:<id>[:<more>]'. Groups: t one reminder, c checklist, p plan.
+    callback_data is '<group>:<action>:<id>[:<more>]'. Groups: t one reminder, c checklist, p plan, s scheduled message.
     A tap that a restart cut short runs again, so every action must be safe to repeat.
     """
     group, action, raw_id, *more = (tap["data"].split(":") + ["", "", ""])[:4]
-    act = {"t": _reminder_tap, "c": _checklist_tap, "p": _plan_tap}.get(group)
+    act = {"t": _reminder_tap, "c": _checklist_tap, "p": _plan_tap, "s": _schedule_tap}.get(group)
     user_id = user_service.get_user_id(tap["chat_id"])
     if not act or not user_id or not raw_id.isalnum():
         answer_callback(tap["id"], "That button no longer works")
@@ -205,6 +205,13 @@ def _checklist_tap(user_id, action, raw_id, more, tap, batch):
     done = action == "d" or (action == "x" and todo["status"] != "done")
     (todo_service.complete_todo if done else todo_service.reopen_todo)(user_id, todo["id"])
     return f"{'Done' if done else 'Reopened'}: {todo['title']}", _checklist(user_id, ids)
+
+
+def _schedule_tap(user_id, action, raw_id, more, tap, batch):
+    """Paused, not deleted, so it can come back."""
+    rows = [row for row in (tap.get("reply_markup") or {}).get("inline_keyboard", []) if all(b.get("callback_data") != tap["data"] for b in row)]
+    stopped = schedule_service.update_schedule(user_id, int(raw_id), enabled=False)
+    return f"Stopped. Say \"resume {stopped['name']}\" to get it back" if stopped else "That message is gone", {"inline_keyboard": rows} if rows else None
 
 
 def _plan_tap(user_id, action, raw_id, more, tap, batch):

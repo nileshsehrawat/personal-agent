@@ -8,7 +8,7 @@ habits, weekly plans and memories, and it knows when you are at work and when yo
 - **Todos and events**: capture by chatting. Areas, projects and tags are free text. Lists arrive as cards with a priority colour and one button per todo. "undo" reverts everything the last message or tap changed, for 10 minutes.
 - **Reminders**: sent on the minute with Done / +1h / Tomorrow buttons. Events remind 30 minutes early.
 - **Your week**: tell it your office or sleep hours once, and "I'm off today" or "working till 9 on Monday" when a day differs. Free time is worked out in code (`app/planner.py`), never guessed by the model.
-- **iPhone calendar** (optional): reads iCloud calendars every 15 minutes, plans around their appointments, and offers a new time if one lands on a planned session. Read only.
+- **iPhone calendar**: `/calendar` gives a private address the iPhone subscribes to, so todos show in its Calendar app (read only there). Optionally it also iCloud calendars every 15 minutes, plans around their appointments, and offers a new time if one lands on a planned session. Read only.
 - **Weekly goals**: "gym 4 times this week" offers the lightest days with free slots, and saves them when you tap. If a day changes and a session no longer fits, it offers a new time.
 - **Scheduled messages**: a morning question (what do you need to get done today?), an evening check, and a Sunday question about the week ahead. Answers become todos, spread over the free days. Times and contents change by asking in chat.
 - **Habits and memory**: streaks and progress; lasting facts are saved from ordinary chat, and a running summary keeps past conversations.
@@ -25,7 +25,7 @@ habits, weekly plans and memories, and it knows when you are at work and when yo
 | `services/` | All reads and writes of the user's data |
 | `planner.py` | Free time and best days. Pure functions |
 | `delivery.py`, `keepalive.py` | Reminders and scheduled messages, keeping the free server awake |
-| `calendar_feed.py` | Downloads and reads the iCloud calendars |
+| `calendar_feed.py`, `calendar_out.py` | Reads the iCloud calendars; serves todos as a calendar |
 | `llm_service.py`, `telegram_service.py`, `db_service.py` | Groq with fallback models, Telegram, Postgres and migrations |
 
 Two rules hold throughout. Anything that must be right is computed in code, and the model only picks tools and words.
@@ -44,6 +44,9 @@ Anything sent is claimed on a short lease, sent, and only then marked as sent.
 Dependencies are listed in `requirements.in` and pinned with hashes in `requirements.txt`.
 
 ### iPhone calendar
+
+Todos to the iPhone need no setup on the server: `/calendar` shows the button, `/calendar reset` replaces the address.
+The other direction, reading appointments:
 
 Turn on Public Calendar for an iCloud calendar and put its `webcal://` link in `CALENDAR_ICS_URLS` (several with commas).
 Anyone who has the link can read that calendar, so keep it out of chats and commits. Only `*.icloud.com` is ever contacted, the

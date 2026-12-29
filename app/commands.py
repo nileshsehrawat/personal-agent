@@ -3,6 +3,7 @@ from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Callable, Dict, List, Optional
 
+from app import calendar_out
 from app.cards import card_list, grouped_cards, page, todo_card
 from app.config import now_local
 from app.formatting import literal
@@ -18,6 +19,7 @@ MAX_CALENDAR = 40
 class Answer:
     text: str
     todo_ids: List[int] = field(default_factory=list)  # shown as a checklist under the text
+    keyboard: Optional[Dict] = None                    # or these buttons
 
 
 def run_command(text: str, user_id: int, username: Optional[str]) -> Optional[Answer]:
@@ -85,11 +87,21 @@ def _calendar_lines(events, day_first: bool = True) -> str:
 
 
 def _calendar(user_id, args, username):
+    """Both directions: todos shown on the iPhone, and appointments read from it."""
+    new = args.lower() == "reset"
+    url, seen = calendar_out.page_url(user_id, new), calendar_out.seen_at(user_id)
+    if new:
+        text = "The old address no longer works. Remove the old Ghost calendar on your iPhone, then add it again below."
+    elif seen:
+        text = f"📱 *Todos on your iPhone*\nA calendar app last fetched them {seen:%a %d %b %H:%M}."
+    else:
+        text = "📱 *Todos on your iPhone*\nNot added yet. Tap below, then Subscribe. Your todos with a date then show in the Calendar app."
     problem = calendar_service.problem(user_id)
-    if not calendar_service.is_connected(user_id):
-        return problem or "Your iPhone calendar isn't connected."
-    lines = _calendar_lines(calendar_service.upcoming(user_id, 14))
-    return "📱 *Your calendar, next 2 weeks*\n" + (lines or "Nothing in it.") + (f"\n\n{problem}" if problem else "")
+    if calendar_service.is_connected(user_id):
+        text += "\n\n📅 *From your iCloud calendar, next 2 weeks*\n" + (_calendar_lines(calendar_service.upcoming(user_id, 14)) or "Nothing in it.")
+    if problem:
+        text += f"\n\n{problem}"
+    return Answer(text, keyboard={"inline_keyboard": [[{"text": "Add to iPhone Calendar", "url": url}]]} if url.startswith("https://") else None)
 
 
 def _todos(user_id, args, username):

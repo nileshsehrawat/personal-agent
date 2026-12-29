@@ -4,12 +4,13 @@ from datetime import timedelta
 from typing import Any, Dict, Optional
 
 from app.config import now_local
-from app.services import calendar_service, memory_service, plan_service, schedule_service, todo_service
+from app.services import calendar_service, memory_service, plan_service, schedule_service, todo_service, user_service
 from app.services.todo_service import PRIORITY_LABELS, due_label, week_end
 
 MAX_MEMORIES = 40  # most important first, keeps the prompt inside the per-minute token limit
 MAX_TODOS = 40
 MAX_CALENDAR = 20
+MAX_FINISHED = 8
 
 VOICE = (
     "You are Ghost, the user's personal assistant, texting with them on Telegram. You know them, you have their back, "
@@ -64,7 +65,7 @@ CHAT = (
     "with update_todo. The app offers another day. 'I can go after all': add_todo with that name and day.\n"
     "- CALENDAR, if it is there, is their iPhone calendar, already counted in THEIR WEEK. Read only: to change or remove something in it, they use "
     "the Calendar app, so never say you did. Don't add_todo what is already in it, unless they ask to be reminded. When they ask what's on, or about their day, "
-    "mention what it holds for those days. Its items have no ID, so never list them as '- #ID'. What you save with add_todo isn't shown on their phone. "
+    "mention what it holds for those days. Its items have no ID, so never list them as '- #ID'. "
     "Without CALENDAR, theirs isn't connected, and you can't see it.\n"
     "- If a tool result says something clashes, overlaps or no longer fits, tell them. If a day is too full, say so and suggest "
     "a lighter one.\n\n"
@@ -82,6 +83,8 @@ CHAT = (
     "Never type those details or explain the buttons. Show notes only when asked about one todo.\n"
     "- 'what did I finish': find_todos with status done, listed the same way.\n"
     "- 'done with X', 'finished X': complete the matching open todo. If several match, list them and ask which.\n"
+    "- JUST FINISHED holds what is already done, often by a tap you don't see in the chat. It's over: never say it is planned, open or moved. "
+    "'I also did X', 'add X to the done log': if X isn't on either list, add_todo without a date, then complete_todo it.\n"
     "- More detail on an existing todo: update_todo with append_note.\n"
     "- 'undo': undo_last_change.\n\n"
     "Scheduled messages repeat until deleted. Their IDs are listed below. "
@@ -102,7 +105,8 @@ ANSWER_RULES = (
     "You asked the user what they want to get done {period}. If the next message answers that, call save_plan once with everything they name, "
     "instead of add_todo, update_todo or plan_sessions. The time they have is not a todo or a memory. "
     "The app lists what was saved, with the days, under your reply, so don't list it, and name no day the tool didn't return. Say in a sentence or two what to start with, given their "
-    "work hours and the time they have. If it won't all fit, say what to move. If they want a quiet one, let them have it."
+    "work hours and the time they have. If it won't all fit, say what to move. If they want a quiet one, let them have it. "
+    "What they say they already did is no plan: use complete_todo for it, and leave what is under JUST FINISHED alone."
 )
 ANSWER_PERIODS = {"day": "today", "week": "next week"}
 
@@ -163,12 +167,21 @@ def get_context(user_id: int, summary: Optional[str] = None, hours_since: Option
         gap = f"{hours_since:.0f} hours" if hours_since < 48 else f"{hours_since / 24:.0f} days"
         head += f" They last wrote {gap} ago, so this is a new conversation."
 
+    # The model can't know this, and otherwise says it is impossible
+    head += (" Their todos show in the iPhone Calendar app by themselves." if user_service.sees_todos_on_iphone(user_id) else
+             " Their todos with a date can show in the iPhone Calendar app, but that isn't set up yet: they send /calendar here and tap "
+             "'Add to iPhone Calendar'. Say so when they ask about it.")
+
     blocks = ["### THEIR WEEK (worked out by the app)\n" + plan_service.context(user_id)]
     if summary:
         blocks.append("### EARLIER CONVERSATIONS (may be out of date)\n" + _one_line(summary))
     todos = todo_service.find_todos(user_id, limit=MAX_TODOS)
     if todos:
         blocks.append("### OPEN TODOS (most pressing first)\n" + "\n".join(_todo_line(t) for t in todos))
+    finished = todo_service.just_finished(user_id, limit=MAX_FINISHED)
+    if finished:
+        blocks.append("### JUST FINISHED (done, in the log)\n" + "\n".join(
+            f"- #{t['id']} {t['title']}, {t['completed_at']:%a %H:%M}" for t in finished))
     if calendar_service.is_connected(user_id):
         events = calendar_service.upcoming(user_id, 6)
         lines = [f"- {calendar_line(e)}" for e in events[:MAX_CALENDAR]]

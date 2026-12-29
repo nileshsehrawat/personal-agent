@@ -21,7 +21,7 @@ class AddTodoArgs(BaseModel):
     due_date: Optional[str] = Field(None, description="YYYY-MM-DD. Omit when no date was given.")
     due_time: Optional[str] = Field(None, description="HH:MM 24-hour, only when the user gave a time")
     minutes: Optional[int] = Field(None, ge=1, le=1440, description="How long it takes, only when the user said, e.g. a meeting 5:30 to 7 is 90")
-    notes: Optional[str] = Field(None, description="Details that don't fit the title, copied exactly")
+    notes: Optional[str] = Field(None, description="Details that don't fit the title, copied exactly. Never the day or time: they have their own fields and change")
     kind: Optional[Literal["task", "event"]] = Field(None, description="Default task")
     tags: Optional[List[str]] = Field(None, description="Lowercase labels, reuse existing ones")
     remind_before: Optional[int] = Field(None, description="Minutes before due_time to remind. Omit for the default: tasks at due_time, events 30 minutes before.")

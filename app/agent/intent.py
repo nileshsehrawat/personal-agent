@@ -87,6 +87,10 @@ def is_asked_for(message: str, tool: str, args: Dict[str, Any], previous: str = 
     return tool != "update_schedule" or bool(_SCHEDULE.search(message) or _REMOVAL.search(message)) or agrees(message)
 
 
+def says_finished(message: str) -> bool:
+    return bool(_FINISHED.search(plain(message)))
+
+
 def without_a_plain_no(message: str) -> str:
     """"not mine lol" about a forwarded message is no request to remove anything."""
     return _PLAIN_NO.sub(" ", plain(message))
@@ -106,6 +110,14 @@ def skipped_week(message: str) -> Optional[str]:
     named = {_WEEKS[w.lower()] for w in _ONE_WEEK.findall(message)}
     single = _ONE_DAY.search(message) or re.search(r"\b(?:one|a|ek|two|\d+) (?:gym |of |session|day)|\bsessions? on\b", message, re.I)
     return min(named) if len(named) == 1 and _REMOVAL.search(message) and not single else None
+
+
+_FINISHED = re.compile(r"\b(?:complet(?:ed|e kar\w*)|finished|done|did|wrapped up|ho ?ga?ya|kar ?(?:diya|liya)|khatam)\b|हो गया|कर दिया|कर लिया", re.I)
+# "every day", "roz", "on weekdays", "mondays", "at 8 and 9 daily"
+_REPEATS = re.compile(
+    r"\b(?:every(?:day)?|each|daily|weekly|weekdays?|weekends?|(?:mon|tues|wednes|thurs|fri|satur|sun)days|mornings|evenings|nights|nightly|"
+    r"repeat\w*|recurring|regular\w*|always|routine|schedul\w*|mon ?(?:-|to) ?fri|(?:mon|tue|wed|thu|fri|sat|sun)s?(?: ?(?:,|and|&) ?(?:mon|tue|wed|thu|fri|sat|sun)s?)+|"
+    r"roz\w*|har|hamesha|pratidin)\b|हर|रोज़?|प्रतिदिन", re.I)
 
 
 def _which_week(message: str, previous: str, args: Dict[str, Any]) -> Dict[str, Any]:
@@ -136,6 +148,9 @@ def check(message: str, tool: str, args: Dict[str, Any], now: Optional[datetime]
         return {**args, "days": "weekdays"}  # "office 9 to 5:30 daily" does not mean Sunday
     if tool == "save_plan" and isinstance(args.get("items"), list):
         return {**args, "items": [_plan_item(message, item, now) for item in args["items"]]}
+    if tool == "add_schedule" and not _REPEATS.search(message) and not _REPEATS.search(plain(previous)) \
+            and not (agrees(message) and _REPEATS.search(plain(recent))):
+        raise ValueError("Not saved: the user didn't say it repeats. For a one-off, call add_todo with that due_date and due_time. If it is unclear, ask.")
     if tool == "plan_sessions":
         return _which_week(message, plain(previous), args)
     return exact_reminder(message, tool, args, now, recent, due)

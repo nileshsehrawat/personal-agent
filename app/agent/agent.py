@@ -199,6 +199,10 @@ def _run_tool(function, run: Run) -> Any:
         args = intent.check(run.message, name, args, previous=run.previous, recent=run.recent, due=due)
     except ValueError as e:
         return {"success": False, "message": str(e)}
+    if name in ("add_todo", "save_plan") and intent.says_finished(run.message):
+        args, already = _without_finished(run.user_id, name, args)
+        if already:
+            return {"success": False, "message": f"Nothing added: {already} is already done and in the log. Say so, and don't add it again."}
     if name == "save_plan":
         args = {**args, "period": run.asked}
     result = registry.execute(name, args, run.user_id)
@@ -208,6 +212,24 @@ def _run_tool(function, run: Run) -> Any:
         except Exception as e:  # the change itself is saved, so this must not look like a failure
             log_failure(logger, "Undo note failed", e)
     return result
+
+
+def _without_finished(user_id: int, name: str, args: Dict[str, Any]):
+    """
+    "I finished X, log Y too" must not put X back on the list. Returns the arguments without what was just completed,
+    and a title if nothing is left of them.
+    """
+    def finished(item):
+        title = item.get("title") if isinstance(item, dict) else None
+        return todo_service.just_finished(user_id, title) if isinstance(title, str) else []
+    if name == "add_todo":
+        found = finished(args)
+        return args, found[0]["title"] if found else None
+    items = args.get("items")
+    if not isinstance(items, list) or not items:
+        return args, None
+    left = [i for i in items if not finished(i)]
+    return {**args, "items": left}, None if left else finished(items[0])[0]["title"]
 
 
 def _needs_own_words(run: Run, name: str, args: Dict[str, Any]) -> bool:

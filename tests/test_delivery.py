@@ -44,7 +44,7 @@ class Schedules(DbTest):
             with self.model(said):
                 self.delivery.tick()
             message = self.sent[-1]
-            self.assertEqual([d for _, d in buttons(message["reply_markup"]) if d != "c:m:0"], [f"c:d:{i}" for i in expected])
+            self.assertEqual([d for _, d in buttons(message["reply_markup"]) if d != "c:m:0" and d[:2] != "s:"], [f"c:d:{i}" for i in expected])
             for i in expected:
                 self.assertIn(f"#{i}<", message["text"])
             self.forward(days=1)
