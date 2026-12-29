@@ -3,12 +3,12 @@ from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Callable, Dict, List, Optional
 
-from app import calendar_out
+from app import calendar_out, mail
 from app.cards import card_list, grouped_cards, page, todo_card
 from app.config import now_local
 from app.formatting import literal
 from app.services import (
-    calendar_service, chat_history_service, habit_service, memory_service, plan_service, todo_service,
+    calendar_service, chat_history_service, habit_service, mail_service, memory_service, plan_service, todo_service,
 )
 
 EVERYTHING = todo_service.EVERYTHING
@@ -47,7 +47,7 @@ def _start(user_id, args, username):
         "Fresh chat from here. Your todos and memories are still saved.\n\n"
         "Shortcuts that work even when the AI limit is used up:\n"
         "/today, /week, /todos, /add <title>, /done <id>, /del <id>, /undo\n"
-        "/calendar, /events, /habits, /addhabit <name>, /log <id>\n"
+        "/mail, /calendar, /events, /habits, /addhabit <name>, /log <id>\n"
         "/memories, /addmemory <text>, /delmemory <id>"
     )
 
@@ -102,6 +102,20 @@ def _calendar(user_id, args, username):
     if problem:
         text += f"\n\n{problem}"
     return Answer(text, keyboard={"inline_keyboard": [[{"text": "Add to iPhone Calendar", "url": url}]]} if url.startswith("https://") else None)
+
+
+def _mail(user_id, args, username):
+    if not mail_service.is_connected(user_id):
+        return "Your email isn't connected."
+    what = args.lower()
+    if what in ("skipped", "senders"):
+        text, keyboard = (mail.skipped_message if what == "skipped" else mail.senders_message)(user_id)
+        return Answer(text, keyboard=keyboard)
+    if what == "stats":
+        return mail.stats_line(user_id)
+    text, keyboard, ids, _ = mail.message(user_id, again=True)
+    mail_service.mark_shown(user_id, ids)
+    return Answer(text, keyboard=keyboard)
 
 
 def _todos(user_id, args, username):
@@ -187,7 +201,7 @@ def _del_memory(user_id, args, username):
 
 
 _COMMANDS: Dict[str, Callable] = {
-    "/start": _start, "/today": _today, "/week": _week, "/todos": _todos, "/tasks": _todos, "/events": _events, "/calendar": _calendar,
+    "/start": _start, "/today": _today, "/week": _week, "/todos": _todos, "/tasks": _todos, "/events": _events, "/calendar": _calendar, "/mail": _mail, "/email": _mail,
     "/add": _add, "/addtask": _add, "/done": _done, "/del": _delete, "/deltask": _delete, "/undo": _undo,
     "/habits": _habits, "/addhabit": _add_habit, "/log": _log,
     "/memories": _memories, "/addmemory": _add_memory, "/delmemory": _del_memory,

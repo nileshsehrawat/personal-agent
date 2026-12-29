@@ -12,13 +12,13 @@ from app.agent.registry import registry
 from app.formatting import clean_reply, words
 from app.llm_service import complete
 from app.logs import log_failure
-from app.services import calendar_service, chat_history_service, todo_service
+from app.services import calendar_service, chat_history_service, mail_service, todo_service
 
 logger = logging.getLogger(__name__)
 
 # Scheduled messages may only read, so a brief can never change the user's data
 SCHEDULED_TOOLS = {"find_todos", "list_habits"}
-READ_TOOLS = SCHEDULED_TOOLS | {"list_schedules", "plan_sessions", "look_up_calendar"}
+READ_TOOLS = SCHEDULED_TOOLS | {"list_schedules", "plan_sessions", "look_up_calendar", "check_mail"}
 # A forwarded message holds someone else's words, so it can be saved but can't change or delete anything
 FORWARDED_TOOLS = SCHEDULED_TOOLS | {"add_todo"}
 # Undo covers todos and plans. For these it has to say so, instead of reverting the message before
@@ -89,6 +89,8 @@ def run_agent(user_message: str, user_id: int, scheduled: bool = False, forwarde
     allowed = SCHEDULED_TOOLS if scheduled else FORWARDED_TOOLS if forwarded else set(registry.names()) - (set() if asked else {"save_plan"})
     if "look_up_calendar" in allowed and not calendar_service.is_connected(user_id):
         allowed.discard("look_up_calendar")
+    if "check_mail" in allowed and not mail_service.is_connected(user_id):
+        allowed.discard("check_mail")
     said = [m["content"] for m in past.get("messages", []) if m["role"] == "user"]
     foreign = [text.startswith(chat_history_service.FORWARDED) for text in said]
     previous = said[-1] if said and not foreign[-1] else ""
@@ -96,6 +98,8 @@ def run_agent(user_message: str, user_id: int, scheduled: bool = False, forwarde
     run = Run(user_id, user_message, previous, recent, allowed, ui, forward_seen=any(foreign), asked=asked)
     try:
         reply = _loop(messages, run, len(history))
+        if not scheduled and intent.claims_mail_action(user_message, reply):
+            reply = "I can only read your mail, not answer, send or delete any. You'd have to do that one in your mail app."
     except Exception as e:
         # The type only: provider errors can quote the conversation
         logger.error(f"Agent failed: {type(e).__name__} {getattr(e, 'status_code', '')}")
@@ -166,6 +170,8 @@ def _loop(messages, run: Run, history_length: int) -> str:
                     if call.function.name not in READ_TOOLS:
                         run.done.append(_describe(call.function.name, result))
             messages.append({"role": "tool", "tool_call_id": call.id, "content": json.dumps(result, ensure_ascii=False)})
+        if run.used == {"check_mail"} and len(answer.tool_calls) == 1 and intent.is_only_a_mail_question(run.message):
+            return "Here's your mail."  # the list says it all, and a second call would use up the limit for this minute
         extra = history_length - LATER_HISTORY - 1  # the last entry is the note about old requests
         if extra > 0:
             del messages[2:2 + extra]

@@ -15,7 +15,7 @@ from app.cards import card_list, expand_cards, listed_ids, without_lists
 from app.commands import run_command
 from app.config import now_local
 from app.logs import log_failure
-from app.services import plan_service, schedule_service, todo_service, user_service
+from app.services import mail_service, plan_service, schedule_service, todo_service, user_service
 from app.telegram_service import (
     answer_callback, checklist_ids, checklist_keyboard, edit_buttons, is_left_today, send_message, send_typing,
     without_rows,
@@ -75,6 +75,8 @@ def _answer(message: Dict[str, Any]) -> List[Reply]:
         return [_reply("I can only read text for now, not photos, files or voice notes.")]
     try:
         user_id = user_service.get_or_create_user(chat_id, message.get("username"))
+        if text.lower().startswith("/mail"):  # reading the mailboxes takes a while
+            send_typing(chat_id)
         with todo_service.user_action():
             answer = run_command(text, user_id, message.get("username")) if text.startswith("/") and not forwarded else None
             if answer:
@@ -130,11 +132,11 @@ def on_interrupted(message: Dict[str, Any]) -> bool:
 
 def on_tap(tap: Dict[str, Any]) -> None:
     """
-    callback_data is '<group>:<action>:<id>[:<more>]'. Groups: t one reminder, c checklist, p plan, s scheduled message.
+    callback_data is '<group>:<action>:<id>[:<more>]'. Groups: t one reminder, c checklist, p plan, s scheduled message, m mail.
     A tap that a restart cut short runs again, so every action must be safe to repeat.
     """
     group, action, raw_id, *more = (tap["data"].split(":") + ["", "", ""])[:4]
-    act = {"t": _reminder_tap, "c": _checklist_tap, "p": _plan_tap, "s": _schedule_tap}.get(group)
+    act = {"t": _reminder_tap, "c": _checklist_tap, "p": _plan_tap, "s": _schedule_tap, "m": _mail_tap}.get(group)
     user_id = user_service.get_user_id(tap["chat_id"])
     if not act or not user_id or not raw_id.isalnum():
         answer_callback(tap["id"], "That button no longer works")
@@ -212,6 +214,17 @@ def _schedule_tap(user_id, action, raw_id, more, tap, batch):
     rows = [row for row in (tap.get("reply_markup") or {}).get("inline_keyboard", []) if all(b.get("callback_data") != tap["data"] for b in row)]
     stopped = schedule_service.update_schedule(user_id, int(raw_id), enabled=False)
     return f"Stopped. Say \"resume {stopped['name']}\" to get it back" if stopped else "That message is gone", {"inline_keyboard": rows} if rows else None
+
+
+def _mail_tap(user_id, action, raw_id, more, tap, batch):
+    act = {"t": mail_service.make_todo, "i": mail_service.ignore, "a": mail_service.always, "r": mail_service.drop_rule}.get(action)
+    if not act:
+        return "That button no longer works", KEEP
+    note = act(user_id, int(raw_id))
+    # The mail's own row goes. In a list with several mails in a row, only its button
+    rows = [[b for b in row if (b.get("callback_data") or "").split(":")[-1] != raw_id] for row in (tap.get("reply_markup") or {}).get("inline_keyboard", [])]
+    rows = [row for row in rows if row]
+    return note, {"inline_keyboard": rows} if rows else None
 
 
 def _plan_tap(user_id, action, raw_id, more, tap, batch):

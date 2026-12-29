@@ -14,7 +14,8 @@ NOW = datetime(2026, 12, 28, 8, 0)  # a Monday
 CLOCKED = ["app.services.todo_service", "app.services.schedule_service", "app.services.habit_service", "app.services.plan_service",
            "app.services.maintenance", "app.agent.prompts", "app.agent.tools", "app.agent.intent", "app.agent.digest",
            "app.cards", "app.commands", "app.delivery", "app.handlers", "app.inbox", "app.keepalive",
-           "app.calendar_feed", "app.calendar_out", "app.services.calendar_service"]
+           "app.calendar_feed", "app.calendar_out", "app.services.calendar_service",
+           "app.mail", "app.services.mail_service"]
 
 
 @unittest.skipUnless(TEST_DB, "TEST_DATABASE_URL not set")

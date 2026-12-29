@@ -296,6 +296,7 @@ def init_db():
     _run_migration(conn, "evening_check_v1", _add_evening_check)
     _run_migration(conn, "ask_instead_of_brief_v1", _ask_instead_of_brief)
     _run_migration(conn, "calendar_v1", CALENDAR_SQL)
+    _run_migration(conn, "mail_v1", MAIL_SQL)
     # calendar_token: the secret part of the address the iPhone reads todos from, see app/calendar_out.py
     _run_migration(conn, "calendar_out_v1", """
         ALTER TABLE users
@@ -427,6 +428,47 @@ CALENDAR_SQL = """
         busy BOOLEAN NOT NULL
     );
     CREATE INDEX IF NOT EXISTS calendar_events_feed ON calendar_events (feed, starts_at);
+"""
+
+
+# mail_accounts: read_up_to is how far a mailbox was read. mails: level is what the sorting decided, answer what the user said with a
+# button ('missed': it was skipped and mattered). mail_senders: the user's rule for one address.
+MAIL_SQL = """
+    ALTER TABLE schedules DROP CONSTRAINT IF EXISTS schedules_ask_check;
+    ALTER TABLE schedules ADD CONSTRAINT schedules_ask_check CHECK (ask IN ('day', 'week', 'mail'));
+    CREATE TABLE IF NOT EXISTS mail_accounts (
+        user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        added_at TIMESTAMP NOT NULL,
+        read_up_to TIMESTAMP,
+        PRIMARY KEY (user_id, name)
+    );
+    CREATE TABLE IF NOT EXISTS mails (
+        id BIGSERIAL PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+        account TEXT NOT NULL,
+        message_id TEXT NOT NULL,
+        icloud BOOLEAN NOT NULL,
+        sender TEXT NOT NULL,
+        address TEXT NOT NULL,
+        subject TEXT NOT NULL,
+        gist TEXT NOT NULL,
+        level TEXT NOT NULL CHECK (level IN ('urgent', 'important', 'unsure', 'skip')),
+        suspicious BOOLEAN NOT NULL,
+        received_at TIMESTAMP NOT NULL,
+        shown_at TIMESTAMP,
+        answer TEXT CHECK (answer IN ('todo', 'ignore', 'always', 'missed')),
+        answered_at TIMESTAMP,
+        UNIQUE (user_id, account, message_id)
+    );
+    CREATE INDEX IF NOT EXISTS mails_received ON mails (user_id, received_at);
+    CREATE TABLE IF NOT EXISTS mail_senders (
+        id SERIAL PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+        address TEXT NOT NULL,
+        rule TEXT NOT NULL CHECK (rule IN ('always', 'never')),
+        UNIQUE (user_id, address)
+    );
 """
 
 

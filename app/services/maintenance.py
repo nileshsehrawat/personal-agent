@@ -4,6 +4,7 @@ from datetime import timedelta
 from app.config import now_local
 from app.dates import monday_of
 from app.db_service import tx
+from app.services import mail_service
 from app.services.schedule_service import next_run
 
 KEEP_EVENTS, KEEP_INBOX, KEEP_CHAT = timedelta(days=7), timedelta(days=3), timedelta(days=60)
@@ -18,6 +19,7 @@ def cleanup() -> None:
         # A session missed last week can't be made up any more, so it shouldn't stay overdue for ever
         cur.execute("""UPDATE todos SET status = 'cancelled', completed_at = %s, updated_at = %s
                        WHERE habit_id IS NOT NULL AND status IN ('todo', 'doing') AND due_date < %s""", (now, now, monday_of(now.date())))
+        mail_service.cleanup(cur, now)
         # Only messages the summary already covers
         cur.execute(
             """DELETE FROM chat_history c USING users u

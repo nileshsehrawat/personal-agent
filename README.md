@@ -9,10 +9,11 @@ habits, weekly plans and memories, and it knows when you are at work and when yo
 - **Reminders**: sent on the minute with Done / +1h / Tomorrow buttons. Events remind 30 minutes early.
 - **Your week**: tell it your office or sleep hours once, and "I'm off today" or "working till 9 on Monday" when a day differs. Free time is worked out in code (`app/planner.py`), never guessed by the model.
 - **iPhone calendar**: `/calendar` gives a private address the iPhone subscribes to, so todos show in its Calendar app (read only there). Optionally it also iCloud calendars every 15 minutes, plans around their appointments, and offers a new time if one lands on a planned session. Read only.
+- **Important email**: once in the morning and whenever asked, reads new mail from any number of Gmail accounts, drops promotions, and lists what matters with the reason. Buttons turn a mail into a todo, ignore it, or always show its sender, and the sorting learns from them. It can't send, answer or delete mail.
 - **Weekly goals**: "gym 4 times this week" offers the lightest days with free slots, and saves them when you tap. If a day changes and a session no longer fits, it offers a new time.
 - **Scheduled messages**: a morning question (what do you need to get done today?), an evening check, and a Sunday question about the week ahead. Answers become todos, spread over the free days. Times and contents change by asking in chat.
 - **Habits and memory**: streaks and progress; lasting facts are saved from ordinary chat, and a running summary keeps past conversations.
-- **Shortcuts that need no AI**: `/today`, `/week`, `/calendar`, `/todos`, `/add`, `/done`, `/undo` and more, see `/start`.
+- **Shortcuts that need no AI**: `/today`, `/week`, `/mail`, `/calendar`, `/todos`, `/add`, `/done`, `/undo` and more, see `/start`.
 
 ## How it is built
 
@@ -26,6 +27,7 @@ habits, weekly plans and memories, and it knows when you are at work and when yo
 | `planner.py` | Free time and best days. Pure functions |
 | `delivery.py`, `keepalive.py` | Reminders and scheduled messages, keeping the free server awake |
 | `calendar_feed.py`, `calendar_out.py` | Reads the iCloud calendars; serves todos as a calendar |
+| `mail.py`, `google/mail.gs` | Reads and sorts new mail; the script that runs inside each Gmail account |
 | `llm_service.py`, `telegram_service.py`, `db_service.py` | Groq with fallback models, Telegram, Postgres and migrations |
 
 Two rules hold throughout. Anything that must be right is computed in code, and the model only picks tools and words.
@@ -52,6 +54,22 @@ Turn on Public Calendar for an iCloud calendar and put its `webcal://` link in `
 Anyone who has the link can read that calendar, so keep it out of chats and commits. Only `*.icloud.com` is ever contacted, the
 link is never stored or logged, and removing it deletes the copied events. It needs exactly one ID in `ALLOWED_CHAT_IDS`.
 `GET /` shows `calendar` as `off`, `ok` with the time, or `failing` with the reason.
+
+### Email
+
+Once per Gmail account, signed in to that account:
+
+1. Make one key for all of them: `openssl rand -hex 32`.
+2. [script.google.com](https://script.google.com), New project. Paste `google/mail.gs` and put the key in `KEY`. In Project Settings turn on
+   "Show appsscript.json", and paste `google/appsscript.json` into that file.
+3. Run `test` once and allow access. Google warns that the app is unverified, because it is your own.
+4. Deploy, New deployment, Web app. Execute as: Me. Who has access: Anyone. Copy the address that ends in `/exec`.
+5. Set `MAIL_KEY` to the key and `MAIL_SCRIPTS` to `main=https://script.google.com/.../exec,college=https://...`.
+
+The script only has permission to read. It returns sender, subject and first words, keeps one-time codes in Gmail, and shortens long numbers.
+An address without the key returns nothing, but keep both out of chats and commits. iCloud mail works by forwarding it to one of these accounts.
+What mails say never reaches the chat model. A separate AI call without tools sorts them, so a mail can't make the bot do anything.
+`GET /` shows `mail` as `off`, `ok` with the time, or `failing` with the reason. It needs exactly one ID in `ALLOWED_CHAT_IDS`.
 
 ### Staying awake
 

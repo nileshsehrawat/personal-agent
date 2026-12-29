@@ -8,13 +8,13 @@ import threading
 from datetime import datetime, timedelta
 from typing import Dict, List, Optional, Tuple
 
-from app import checkin
+from app import checkin, mail
 from app.agent import AgentFailed, run_agent
 from app.cards import card_list, expand_cards, listed_ids, page, todo_card
 from app.config import now_local
 from app.formatting import literal
 from app.logs import log_failure
-from app.services import chat_history_service, maintenance, plan_service, schedule_service, todo_service
+from app.services import chat_history_service, mail_service, maintenance, plan_service, schedule_service, todo_service
 from app.telegram_service import checklist_keyboard, send_message, todo_keyboard, with_stop
 
 logger = logging.getLogger(__name__)
@@ -87,6 +87,8 @@ def _run(s) -> bool:
     if s["todo_title"]:  # a repeating chore: no AI call needed
         todo_service.repeat_todo(user_id, s["todo_title"], s["next_run_at"], s["instruction"])
         return True  # it is a due reminder now, sent next in this tick
+    if s["ask"] == "mail":
+        return not mail_service.is_connected(user_id) or _send_mail(user_id, chat_id)
     if s["ask"]:
         text = checkin.message(user_id, s["ask"], now_local())
         if not send_message(chat_id, text):
@@ -123,6 +125,16 @@ def _run(s) -> bool:
         return False
     del _written[key]
     chat_history_service.add_chat_message(user_id, "assistant", said)
+    return True
+
+
+def _send_mail(user_id: int, chat_id: int) -> bool:
+    text, keyboard, ids, counts = mail.message(user_id, again=False)
+    if not send_message(chat_id, text, reply_markup=keyboard):
+        return False  # what was read is stored, so the next try sends it without asking Google again
+    mail_service.mark_shown(user_id, ids)
+    # Without what the mails say: strangers write them, and the model reads the history
+    chat_history_service.add_chat_message(user_id, "assistant", f"Mail check sent: {counts['shown']} worth a look, {counts['skipped']} skipped.")
     return True
 
 

@@ -5,6 +5,7 @@ import logging
 from datetime import date, timedelta
 from typing import Any, Dict, Optional
 
+from app import mail
 from app.agent.prompts import calendar_line
 from app.agent.registry import registry
 from app.cards import PAGE
@@ -15,7 +16,7 @@ from app.agent.schemas import (
 from app.config import now_local
 from app.dates import parse_date, parse_time, past_days, resolve_day
 from app.logs import log_failure
-from app.services import calendar_service, chat_history_service, habit_service, memory_service, plan_service, routine_service, schedule_service, todo_service
+from app.services import calendar_service, chat_history_service, habit_service, mail_service, memory_service, plan_service, routine_service, schedule_service, todo_service
 
 logger = logging.getLogger(__name__)
 
@@ -155,6 +156,15 @@ def look_up_calendar_tool(user_id: int, first_day: str, last_day: Optional[str] 
 
 # --- planning ----------------------------------------------------------------
 
+@registry.register_tool("check_mail", "Read the user's new email now, whenever they ask about mail. The app lists what is important under your reply.", NoArgs)
+def check_mail_tool(user_id: int):
+    text, keyboard, ids, counts = mail.message(user_id, again=True)
+    mail_service.mark_shown(user_id, ids)
+    # Counts only. Strangers write mails, so what they say never reaches a model that has tools
+    return {"success": True, **counts, "note": "The app shows the list under your reply. Say one short line, without guessing what the mails say. Nothing was answered, sent or deleted, and you can't do that.",
+            "_ui": [{"card": text, "keyboard": keyboard}]}
+
+
 @registry.register_tool("set_routine", "Save the user's usual weekly hours: office, sleep, classes.", SetRoutineArgs)
 def set_routine_tool(user_id: int, **args):
     saved = routine_service.set_routine(user_id, **args)
@@ -257,8 +267,13 @@ def save_plan_tool(user_id: int, items, minutes_a_day: Optional[int] = None, per
 
 @registry.register_tool("add_schedule", "Create a REPEATING message. Only when the user says it repeats (every day, weekdays, each Monday). Never for a one-off reminder.", AddScheduleArgs)
 def add_schedule_tool(user_id: int, **args):
+    if args.pop("mail_check", None):
+        if not mail_service.is_connected(user_id):
+            return {"success": False, "message": "Not saved: their email isn't connected."}
+        args["ask"] = "mail"
     row = schedule_service.add_schedule(user_id, **{k: v for k, v in args.items() if v is not None})
-    return {"success": True, "schedule": schedule_service.to_public(row)}
+    return {"success": True, "schedule": schedule_service.to_public(row),
+            **({"note": "At that time the app reads their mail and sends what matters."} if row["ask"] == "mail" else {})}
 
 
 @registry.register_tool("list_schedules", "Scheduled messages with their full instructions. Needed only before changing what one contains.", NoArgs)

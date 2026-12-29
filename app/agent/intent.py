@@ -91,6 +91,23 @@ def says_finished(message: str) -> bool:
     return bool(_FINISHED.search(plain(message)))
 
 
+_MAIL = re.compile(r"\b(?:e-?)?mails?\b|\binbox\b|\brepl(?:y|ied)\b|\bunsubscribe\w*", re.I)
+_MAIL_DONE = re.compile(
+    r"\b(?:I(?:'ve| have)?|just|been|is|it's) (?:just |now |also |already )?(?:replied|answered|emailed|mailed|forwarded|unsubscribed|archived|"
+    r"sent (?:them |him |her |it |the |a |an |your )*(?:e-?mail|mail|reply|response|answer|message|note)|(?:deleted|removed) (?:the |that |this |your )*(?:\w+ )?(?:e-?mail|mail))\b|"
+    r"\b(?:reply|mail|jawab) (?:kar|bhej) ?(?:diya|di|dia)\b|\breply sent\b", re.I)
+
+
+def is_only_a_mail_question(message: str) -> bool:
+    """'any important mail?', and nothing else to do or to answer."""
+    return len(message.split()) <= 8 and bool(_MAIL.search(message)) and not re.search(r"\b(?:and|aur|also|then|reply|answer|write|send|delete|unsubscribe|say)\b", message, re.I)
+
+
+def claims_mail_action(message: str, reply: str) -> bool:
+    """The bot can only read mail. True if the reply says it answered, sent or deleted one."""
+    return bool(_MAIL.search(plain(message)) and _MAIL_DONE.search(plain(reply)))
+
+
 def without_a_plain_no(message: str) -> str:
     """"not mine lol" about a forwarded message is no request to remove anything."""
     return _PLAIN_NO.sub(" ", plain(message))

@@ -22,6 +22,9 @@ LLM_FALLBACK_MODELS = [
 # Summarises chats and picks up facts in the background. Kept off LLM_MODEL to save its daily quota for chat.
 LLM_DIGEST_MODEL = os.getenv("LLM_DIGEST_MODEL", "openai/gpt-oss-20b")
 
+# Sorts new mail. LLM_MODEL comes last, so sorting leaves its 8,000 tokens a minute to the chat.
+LLM_MAIL_MODELS = list(dict.fromkeys([*LLM_FALLBACK_MODELS, LLM_MODEL]))
+
 # Telegram sends this in X-Telegram-Bot-Api-Secret-Token. Set it with setWebhook's secret_token.
 TELEGRAM_WEBHOOK_SECRET = os.getenv("TELEGRAM_WEBHOOK_SECRET")
 
@@ -39,6 +42,22 @@ CRON_SECRET = os.getenv("CRON_SECRET")
 
 # iCloud "Public Calendar" links, comma-separated. Whoever has one can read that calendar, so treat them like passwords.
 CALENDAR_ICS_URLS = [u.strip() for u in os.getenv("CALENDAR_ICS_URLS", "").split(",") if u.strip()]
+
+
+
+def _named_urls(value: str) -> dict:
+    """'main=https://..., college=https://...' as a dict. A URL without a name gets 'mail 1', 'mail 2'."""
+    found = {}
+    for part in (p.strip() for p in value.split(",")):
+        name, _, url = part.partition("=") if not part.startswith("https://") else ("", "", part)
+        if url.strip():
+            found[name.strip()[:20] or f"mail {len(found) + 1}"] = url.strip()
+    return found
+
+
+# The script in each Gmail account, see google/mail.gs, and the key they expect. Both are secrets: together they show new mail.
+MAIL_SCRIPTS = _named_urls(os.getenv("MAIL_SCRIPTS", ""))
+MAIL_KEY = os.getenv("MAIL_KEY", "").strip()
 
 # Render sets this. Used to keep the free server awake from ACTIVE_FROM_HOUR until midnight, local time.
 PUBLIC_URL = os.getenv("RENDER_EXTERNAL_URL", "")

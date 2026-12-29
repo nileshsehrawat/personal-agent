@@ -74,6 +74,7 @@ class AddScheduleArgs(BaseModel):
     instruction: str = Field(..., description="What to send, as an instruction to yourself. With todo_title, the reminder line itself: casual, short, no clock times.")
     todo_title: Optional[str] = Field(None, description="Only for a repeating chore: its title, so each run arrives as a todo with Done buttons. Omit for briefs and check-ins.")
     days: Optional[str] = Field("daily", description="daily, weekdays, weekends, or a list like mon,wed,fri")
+    mail_check: Optional[bool] = Field(False, description="True only for checking the user's email at that time. The app does it, nothing else is sent.")
     checklist: Optional[bool] = Field(False, description="True to send today's open todos as a tap-to-complete list. instruction is then the one line above it.")
     todo_buttons: Optional[bool] = Field(False, description="Attach buttons for today's todos")
 

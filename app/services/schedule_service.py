@@ -106,6 +106,8 @@ def update_schedule(user_id: int, schedule_id: int, **changes) -> Optional[Dict[
         row = cur.fetchone()
         if not row or not values:
             return row
+        if row["ask"] == "mail" and values.get("instruction", row["instruction"]) != row["instruction"]:
+            raise ValueError("The mail check always shows new important mail. Its time, days and name can change, what it shows is taught with the buttons under it.")
         if row["ask"] and values.get("instruction", row["instruction"]) != row["instruction"]:
             values["ask"] = None  # it should say something else now, which the agent writes
         if {"time_of_day", "days", "enabled"} & values.keys():

@@ -4,7 +4,7 @@ from datetime import timedelta
 from typing import Any, Dict, Optional
 
 from app.config import now_local
-from app.services import calendar_service, memory_service, plan_service, schedule_service, todo_service, user_service
+from app.services import calendar_service, mail_service, memory_service, plan_service, schedule_service, todo_service, user_service
 from app.services.todo_service import PRIORITY_LABELS, due_label, week_end
 
 MAX_MEMORIES = 40  # most important first, keeps the prompt inside the per-minute token limit
@@ -92,7 +92,7 @@ CHAT = (
     "Then make sure a one-off todo exists.\n\n"
     "Facts:\n"
     "- Say only what the tools confirm. Mention the day and time you saved so they can catch a mistake.\n"
-    "- undo_last_change covers todos and plans, for 10 minutes. If a tool says something failed or wasn't saved, say that. You can't browse the web, read email, "
+    "- undo_last_change covers todos and plans, for 10 minutes. If a tool says something failed or wasn't saved, say that. You can't browse the web "
     "or see images and files. Say so plainly when asked.\n"
     "- Formatting: *bold*, _italic_, `code`, '-' lists. Put code identifiers in `code`. No tables or headings.\n"
     "- Write dates as the due text ('tomorrow 19:00', 'Fri'), not YYYY-MM-DD.\n"
@@ -171,6 +171,10 @@ def get_context(user_id: int, summary: Optional[str] = None, hours_since: Option
     head += (" Their todos show in the iPhone Calendar app by themselves." if user_service.sees_todos_on_iphone(user_id) else
              " Their todos with a date can show in the iPhone Calendar app, but that isn't set up yet: they send /calendar here and tap "
              "'Add to iPhone Calendar'. Say so when they ask about it.")
+
+    head += (" Their email is connected: check_mail reads what is new, and the app lists what matters under your reply. You don't see what the mails say, "
+             "and can't write, answer, send or delete any. If they ask for that, say plainly that they have to do it in their mail app." if mail_service.is_connected(user_id) else
+             " Their email isn't connected, so you can't read it.")
 
     blocks = ["### THEIR WEEK (worked out by the app)\n" + plan_service.context(user_id)]
     if summary:

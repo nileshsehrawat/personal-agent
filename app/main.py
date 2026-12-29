@@ -22,10 +22,11 @@ if setup_problems():
     logger.critical(f"Not starting. Set these environment variables: {', '.join(setup_problems())}")
     raise SystemExit(1)
 
-from app import calendar_feed, calendar_out, delivery, inbox, keepalive
+from app import calendar_feed, calendar_out, delivery, inbox, keepalive, mail
 from app.api import api, same_secret
 from app.config import ALLOWED_CHAT_IDS, API_KEY, CRON_SECRET, TELEGRAM_WEBHOOK_SECRET, now_local
 from app.db_service import close_idle, init_db
+from app.logs import log_failure
 
 MAX_BODY = 256 * 1024
 MAX_CONNECTIONS = 200  # so a flood can't use up the free server's memory
@@ -73,6 +74,10 @@ class LimitBody:
 
 
 init_db()
+try:
+    mail.connect()
+except Exception as e:  # reminders matter more than mail
+    log_failure(logger, "Mail not connected", e)
 app = FastAPI(title="Personal Agent API", lifespan=lifespan, **({} if API_KEY else {"docs_url": None, "redoc_url": None, "openapi_url": None}))
 app.add_middleware(LimitBody)
 if API_KEY:
@@ -89,6 +94,7 @@ def root():
         "started": f"{STARTED_AT:%Y-%m-%d %H:%M}",
         "last_cron": f"{_last_cron_at:%Y-%m-%d %H:%M}" if _last_cron_at else None,
         "calendar": calendar_feed.status,
+        "mail": mail.status,
     }
 
 
