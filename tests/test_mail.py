@@ -104,10 +104,10 @@ class Mail(DbTest):
         sent, = self.morning()
         self.assertIn("2 mails worth a look", sent["text"])
         self.assertLess(sent["text"].index("Dean"), sent["text"].index("Bank"))
-        self.assertIn("college · iCloud", sent["text"])
+        self.assertIn("07:00 · iCloud", sent["text"])
         self.assertIn("Skipped 2: Shop (2)", sent["text"])
         self.assertNotIn("Party", self.sorted[0])  # promotions never reach the AI
-        self.assertEqual([t for t, _ in buttons(sent["reply_markup"])][:3], ["1 Todo", "1 Ignore", "1 Always"])
+        self.assertEqual([t for t, _ in buttons(sent["reply_markup"])][:3], ["1 Todo", "1 Ignore", "1 Always show"])
         again, = self.morning()
         self.assertIn("Nothing important", again["text"])
         self.assertNotIn("Skipped", again["text"])
@@ -140,7 +140,7 @@ class Mail(DbTest):
         self.boxes["main"] += [raw("a"), raw("b", subject="Other")]
         shown = self.ask()
         _, left = self.tap(buttons(shown["reply_markup"])[1][1], shown)
-        self.assertEqual([t for t, _ in left], ["2 Todo", "2 Ignore", "2 Always"])
+        self.assertEqual([t for t, _ in left], ["2 Todo", "2 Ignore", "2 Always show"])
 
     def test_ignoring_twice_mutes_and_always_brings_back(self):
         for n in range(2):
@@ -173,6 +173,47 @@ class Mail(DbTest):
         self.assertIn("New sign-in", text)
         self.assertIn("Intimation", text)
         self.assertNotIn("3.", text)
+
+    def test_security_mail_in_its_own_words_and_per_mailbox(self):
+        google, own = "Google <no-reply@accounts.google.com>", "App was granted access. If you did not grant it, check your account"
+        self.levels = {"alert": "urgent"}
+        self.boxes["main"].append(raw("a", google, "Security alert", own))
+        self.boxes["college"] += [raw("b", google, "Security alert", own, at=self.now), raw("d", subject="Fee due"),
+                                  raw("c", google, "Security alert for me@gmail.com", "If you don't recognise this account, remove it")]
+        shown = self.ask()
+        text = shown["text"]
+        self.assertEqual(text.count("Mailbox: "), 2)
+        self.assertLess(text.index("Fee due"), text.index("Mailbox: main"))
+        self.assertEqual(text.count("If you did not grant it"), 2)
+        self.assertNotIn("gist Security", text)
+        self.assertIn("gist Fee due", text)
+        self.assertEqual(text.count("recovery address"), 1)
+        self.assertEqual([t[0] for t, _ in buttons(shown["reply_markup"])[::3]], ["1", "2", "3", "4"])
+
+    def test_the_first_look_covers_a_week_and_repeats_take_one_place(self):
+        self.boxes["main"] += [raw(f"m{n}", subject="Security alert", at=self.now - timedelta(days=n)) for n in range(1, 5)]
+        self.boxes["main"] += [raw("pr", subject="PR #3", at=self.now - timedelta(days=6)), raw("old", subject="Old", at=self.now - timedelta(days=8))]
+        shown = self.ask()
+        self.assertIn("2 mails worth", shown["text"])
+        self.assertIn("sent 4 times", shown["text"])
+        self.assertIn("Tue 22 Dec", shown["text"])
+        self.assertNotIn("Old", shown["text"])
+        self.assertEqual(len(buttons(shown["reply_markup"])), 6)
+        self.forward(days=1)
+        self.assertIn("Nothing important", self.ask()["text"])
+
+    def test_a_bill_is_never_skipped_by_the_ai(self):
+        self.levels = {"": "skip"}
+        self.boxes["main"] += [raw("a", subject="Your Vi Mobile bill payment will be due on 03-01-2027"), raw("b", subject="Pay your bills with us", bulk=True)]
+        self.assertIn("1 mail worth", self.ask()["text"])
+
+    def test_a_fake_security_mail_is_not_quoted(self):
+        self.boxes["main"].append(raw("a", "Google <no-reply@accounts.google.com>", "Security alert for me@gmail.com", "Call 123 now", failed_check=True))
+        shown = self.ask()
+        self.assertNotIn("Call 123", shown["text"])
+        self.assertNotIn("recovery address", shown["text"])
+        self.assertIn("may be fake", shown["text"])
+        self.assertEqual([t for t, _ in buttons(shown["reply_markup"])], ["Todo", "Ignore", "Always show"])
 
     def test_a_fake_does_not_profit_from_a_rule(self):
         self.boxes["main"].append(raw("a"))

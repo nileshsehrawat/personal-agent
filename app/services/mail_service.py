@@ -1,6 +1,6 @@
 """Mails the user may need to know about: what is stored, and what their answers teach. app/mail.py brings them in.
 
-Only the sender, subject and a one-line gist are kept, for a limited time. Senders write all of it, so it is never given to the
+Only the sender, subject and a one-line gist (for security mails their first words) are kept, for a limited time. Senders write all of it, so it is never given to the
 chat model. Only a subject the user puts on their list with a tap gets there."""
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
