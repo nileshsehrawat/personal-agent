@@ -12,7 +12,7 @@ from app.db_service import tx
 from app.services import schedule_service, todo_service
 
 LEVELS = ("urgent", "important", "unsure", "skip")
-RECENT = timedelta(hours=24)     # what "any important mail?" shows again
+WAITING = timedelta(days=7)      # how long a mail without an answer keeps coming up
 SKIPPED_FOR = timedelta(days=3)  # how far back /mail skipped goes
 LEARNING = timedelta(days=7)     # at first, the message also names what was skipped
 KEEP, KEEP_ANSWERED = timedelta(days=14), timedelta(days=60)
@@ -74,12 +74,21 @@ def save(user_id: int, mails: List[Dict[str, Any]], read_up_to: Dict[str, dateti
 
 
 def to_show(user_id: int, again: bool) -> List[Dict[str, Any]]:
-    """What needs the user and has no answer yet: the ones not shown so far, and with again also the last day's."""
+    """What needs the user and has no answer yet: the ones not shown so far, and with again also the last week's."""
     with tx() as cur:
         cur.execute(
             """SELECT * FROM mails WHERE user_id = %s AND level <> 'skip' AND answer IS NULL AND (shown_at IS NULL OR %s AND received_at > %s)
                ORDER BY shown_at IS NOT NULL, array_position(ARRAY['urgent', 'important', 'unsure'], level), received_at DESC, id""",
-            (user_id, again, now_local() - RECENT))
+            (user_id, again, now_local() - WAITING))
+        return cur.fetchall()
+
+
+def still_waiting(user_id: int) -> List[Dict[str, Any]]:
+    """Shown in the last week, and no answer yet."""
+    with tx() as cur:
+        cur.execute("""SELECT DISTINCT ON (account, address, subject) * FROM mails
+                       WHERE user_id = %s AND level <> 'skip' AND answer IS NULL AND shown_at IS NOT NULL AND received_at > %s
+                       ORDER BY account, address, subject, received_at DESC""", (user_id, now_local() - WAITING))
         return cur.fetchall()
 
 
@@ -111,6 +120,10 @@ def _get(cur, user_id: int, mail_id: int) -> Optional[Dict[str, Any]]:
 
 def _answer(cur, mail: Dict[str, Any], answer: str) -> None:
     cur.execute("UPDATE mails SET answer = %s, answered_at = %s WHERE id = %s", (answer, now_local(), mail["id"]))
+    # Repeats of it were shown as one, so they are answered with it. Only as seen: one tap must not count as several ignores
+    cur.execute("""UPDATE mails SET answer = 'seen', answered_at = %s WHERE user_id = %s AND account = %s AND address = %s AND subject = %s
+                   AND answer IS NULL AND shown_at IS NOT NULL AND level <> 'skip'""",
+                (now_local(), mail["user_id"], mail["account"], mail["address"], mail["subject"]))
 
 
 def _set_rule(cur, user_id: int, address: str, rule: str) -> None:
@@ -142,6 +155,16 @@ def ignore(user_id: int, mail_id: int) -> str:
             return "Okay, less like this"
         _set_rule(cur, user_id, mail["address"], "never")
     return f"Muted {mail['sender']}. /mail senders brings it back"
+
+
+def seen(user_id: int, mail_ids: List[int]) -> str:
+    """Takes them off the list. Says nothing about the sender."""
+    with tx() as cur:
+        for mail_id in mail_ids:
+            mail = _get(cur, user_id, mail_id)
+            if mail and not mail["answer"]:
+                _answer(cur, mail, "seen")
+    return "Cleared"
 
 
 def always(user_id: int, mail_id: int) -> str:
@@ -181,7 +204,7 @@ def drop_rule(user_id: int, rule_id: int) -> str:
 def examples(user_id: int) -> List[Dict[str, Any]]:
     """The latest corrections, for the sorting."""
     with tx() as cur:
-        cur.execute("""SELECT sender, subject, answer FROM mails WHERE user_id = %s AND answer IS NOT NULL
+        cur.execute("""SELECT sender, subject, answer FROM mails WHERE user_id = %s AND answer <> 'seen'
                        ORDER BY answered_at DESC, id DESC LIMIT %s""", (user_id, MAX_EXAMPLES))
         return cur.fetchall()
 

@@ -297,6 +297,10 @@ def init_db():
     _run_migration(conn, "ask_instead_of_brief_v1", _ask_instead_of_brief)
     _run_migration(conn, "calendar_v1", CALENDAR_SQL)
     _run_migration(conn, "mail_v1", MAIL_SQL)
+    _run_migration(conn, "mail_seen_v1", """
+        ALTER TABLE mails DROP CONSTRAINT IF EXISTS mails_answer_check;
+        ALTER TABLE mails ADD CONSTRAINT mails_answer_check CHECK (answer IN ('todo', 'ignore', 'always', 'missed', 'seen'));
+    """)
     # calendar_token: the secret part of the address the iPhone reads todos from, see app/calendar_out.py
     _run_migration(conn, "calendar_out_v1", """
         ALTER TABLE users
@@ -432,7 +436,7 @@ CALENDAR_SQL = """
 
 
 # mail_accounts: read_up_to is how far a mailbox was read. mails: level is what the sorting decided, answer what the user said with a
-# button ('missed': it was skipped and mattered). mail_senders: the user's rule for one address.
+# button ('missed': it was skipped and mattered, 'seen': dealt with, which teaches nothing). mail_senders: the user's rule for one address.
 MAIL_SQL = """
     ALTER TABLE schedules DROP CONSTRAINT IF EXISTS schedules_ask_check;
     ALTER TABLE schedules ADD CONSTRAINT schedules_ask_check CHECK (ask IN ('day', 'week', 'mail'));

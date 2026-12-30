@@ -272,9 +272,10 @@ def check(user_id: int) -> Tuple[Dict[str, str], int]:
 def message(user_id: int, again: bool) -> Tuple[str, Optional[Dict[str, Any]], List[int], Dict[str, int]]:
     """
     Checks, and writes what to say: text, buttons, the mails to mark as shown once it is sent, and counts.
-    again: the user asked, so the last day's mails that still wait for an answer are listed too.
+    again: the user asked, so the last week's mails that still wait for an answer are listed too.
     """
     problems, codes = check(user_id)
+    older = [] if again else mail_service.still_waiting(user_id)
     waiting, skipped = mail_service.to_show(user_id, again), mail_service.not_reported(user_id)
     groups: Dict[Tuple[str, str, str], List[Dict[str, Any]]] = {}
     for m in waiting:  # the same mail sent again and again takes one place, the newest
@@ -286,7 +287,7 @@ def message(user_id: int, again: bool) -> Tuple[str, Optional[Dict[str, Any]], L
         order = list(dict.fromkeys(m["account"] for m in listed))
         listed.sort(key=lambda m: order.index(m["account"]))
     parts = [f"📬 *{len(listed)} mail{'s' if len(listed) > 1 else ''} worth a look*" if listed else
-             "📬 Nothing important in your mail." if len(problems) < len(MAIL_SCRIPTS) else "📬 I couldn't read your mail."]
+             f"📬 Nothing {'new and ' if older else ''}important in your mail." if len(problems) < len(MAIL_SCRIPTS) else "📬 I couldn't read your mail."]
     for n, m in enumerate(listed, 1):
         first = several and (n == 1 or listed[n - 2]["account"] != m["account"])
         parts.append((f"📥 *Mailbox: {literal(m['account'])}*\n\n" if first else "") + _card(n, m, groups[m["account"], m["address"], m["subject"]]))
@@ -294,6 +295,8 @@ def message(user_id: int, again: bool) -> Tuple[str, Optional[Dict[str, Any]], L
         parts.append("Security mail that wasn't about something you did? Open the site yourself, not from a link in the mail.")
     if len(waiting) > len(listed):
         parts.append(f"{len(waiting) - len(listed)} more. Send /mail for them once you've tapped these.")
+    if older:
+        parts.append(f"⏳ Still waiting from before: {_names(older)}. Ask \"any important mail?\" to see them.")
     if skipped:
         parts.append(_skipped_line(skipped, mail_service.is_learning(user_id)))
     if codes and again is False:
@@ -306,6 +309,8 @@ def message(user_id: int, again: bool) -> Tuple[str, Optional[Dict[str, Any]], L
     rows = [[{"text": label(n, "Todo"), "callback_data": f"m:t:{m['id']}", "style": "primary"},
              {"text": label(n, "Ignore"), "callback_data": f"m:i:{m['id']}"},
              {"text": label(n, "Always show"), "callback_data": f"m:a:{m['id']}", "style": "success"}] for n, m in enumerate(listed, 1)]
+    if rows:
+        rows.append([{"text": "Seen all" if len(listed) > 1 else "Seen", "callback_data": "m:s:0"}])
     if len(listed) > 1 and mail_service.is_learning(user_id):
         parts.append("The number on a button is the mail's number above.")
     counts = {"shown": len(listed), "urgent": sum(m["level"] == "urgent" for m in listed), "skipped": len(skipped), "mailboxes_that_failed": len(problems)}
@@ -337,10 +342,14 @@ def _card(n: int, m: Dict[str, Any], same: List[Dict[str, Any]]) -> str:
 def _skipped_line(mails: List[Dict[str, Any]], by_name: bool) -> str:
     if not by_name:
         return f"Skipped {len(mails)}. /mail skipped shows them."
+    return f"Skipped {len(mails)}: {_names(mails)}. If one of them matters, tap it in /mail skipped."
+
+
+def _names(mails: List[Dict[str, Any]]) -> str:
     names = Counter(m["sender"] for m in mails).most_common(10)
     text = ", ".join(_shown(name) + (f" ({n})" if n > 1 else "") for name, n in names)
     left = len({m["sender"] for m in mails}) - len(names)
-    return f"Skipped {len(mails)}: {text}{f' and {left} more senders' if left else ''}. If one of them matters, tap it in /mail skipped."
+    return text + (f" and {left} more senders" if left else "")
 
 
 def stats_line(user_id: int) -> str:

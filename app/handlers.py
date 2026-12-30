@@ -217,13 +217,16 @@ def _schedule_tap(user_id, action, raw_id, more, tap, batch):
 
 
 def _mail_tap(user_id, action, raw_id, more, tap, batch):
+    if action == "s":  # the mails whose buttons are still there
+        data = [(b.get("callback_data") or "").split(":") for row in (tap.get("reply_markup") or {}).get("inline_keyboard", []) for b in row]
+        return mail_service.seen(user_id, [int(d[2]) for d in data if d[:2] == ["m", "t"]]), None
     act = {"t": mail_service.make_todo, "i": mail_service.ignore, "a": mail_service.always, "r": mail_service.drop_rule}.get(action)
     if not act:
         return "That button no longer works", KEEP
     note = act(user_id, int(raw_id))
     # The mail's own row goes. In a list with several mails in a row, only its button
     rows = [[b for b in row if (b.get("callback_data") or "").split(":")[-1] != raw_id] for row in (tap.get("reply_markup") or {}).get("inline_keyboard", [])]
-    rows = [row for row in rows if row]
+    rows = [row for row in rows if row and (len(rows) > 2 or row[0]["callback_data"] != "m:s:0")]
     return note, {"inline_keyboard": rows} if rows else None
 
 

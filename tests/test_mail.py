@@ -109,8 +109,17 @@ class Mail(DbTest):
         self.assertNotIn("Party", self.sorted[0])  # promotions never reach the AI
         self.assertEqual([t for t, _ in buttons(sent["reply_markup"])][:3], ["1 Todo", "1 Ignore", "1 Always show"])
         again, = self.morning()
-        self.assertIn("Nothing important", again["text"])
+        self.assertIn("Nothing new and important", again["text"])
+        self.assertIn("Still waiting from before: ", again["text"])
+        self.assertIn("Dean", again["text"])
         self.assertNotIn("Skipped", again["text"])
+        shown = self.ask()
+        self.assertIn("2 mails worth", shown["text"])
+        self.assertEqual(self.tap("m:s:0", shown), ("Cleared", []))
+        self.assertFalse(self.ms.rules(self.u) or self.ms.examples(self.u))
+        last, = self.morning()
+        self.assertIn("Nothing important", last["text"])
+        self.assertNotIn("waiting", last["text"])
 
     def test_sent_later_without_reading_again(self):
         from app import delivery
@@ -140,7 +149,7 @@ class Mail(DbTest):
         self.boxes["main"] += [raw("a"), raw("b", subject="Other")]
         shown = self.ask()
         _, left = self.tap(buttons(shown["reply_markup"])[1][1], shown)
-        self.assertEqual([t for t, _ in left], ["2 Todo", "2 Ignore", "2 Always show"])
+        self.assertEqual([t for t, _ in left], ["2 Todo", "2 Ignore", "2 Always show", "Seen all"])
 
     def test_ignoring_twice_mutes_and_always_brings_back(self):
         for n in range(2):
@@ -188,7 +197,7 @@ class Mail(DbTest):
         self.assertNotIn("gist Security", text)
         self.assertIn("gist Fee due", text)
         self.assertEqual(text.count("recovery address"), 1)
-        self.assertEqual([t[0] for t, _ in buttons(shown["reply_markup"])[::3]], ["1", "2", "3", "4"])
+        self.assertEqual([t[0] for t, _ in buttons(shown["reply_markup"])[:12:3]], ["1", "2", "3", "4"])
 
     def test_the_first_look_covers_a_week_and_repeats_take_one_place(self):
         self.boxes["main"] += [raw(f"m{n}", subject="Security alert", at=self.now - timedelta(days=n)) for n in range(1, 5)]
@@ -198,9 +207,10 @@ class Mail(DbTest):
         self.assertIn("sent 4 times", shown["text"])
         self.assertIn("Tue 22 Dec", shown["text"])
         self.assertNotIn("Old", shown["text"])
-        self.assertEqual(len(buttons(shown["reply_markup"])), 6)
-        self.forward(days=1)
-        self.assertIn("Nothing important", self.ask()["text"])
+        self.assertEqual(len(buttons(shown["reply_markup"])), 7)
+        self.tap(next(d for t, d in buttons(shown["reply_markup"]) if t == "1 Ignore"), shown)
+        self.forward(minutes=5)
+        self.assertIn("1 mail worth", self.ask()["text"])
 
     def test_a_bill_is_never_skipped_by_the_ai(self):
         self.levels = {"": "skip"}
@@ -213,7 +223,7 @@ class Mail(DbTest):
         self.assertNotIn("Call 123", shown["text"])
         self.assertNotIn("recovery address", shown["text"])
         self.assertIn("may be fake", shown["text"])
-        self.assertEqual([t for t, _ in buttons(shown["reply_markup"])], ["Todo", "Ignore", "Always show"])
+        self.assertEqual([t for t, _ in buttons(shown["reply_markup"])], ["Todo", "Ignore", "Always show", "Seen"])
 
     def test_a_fake_does_not_profit_from_a_rule(self):
         self.boxes["main"].append(raw("a"))
