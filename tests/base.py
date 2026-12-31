@@ -15,7 +15,7 @@ CLOCKED = ["app.services.todo_service", "app.services.schedule_service", "app.se
            "app.services.maintenance", "app.agent.prompts", "app.agent.tools", "app.agent.intent", "app.agent.digest",
            "app.cards", "app.commands", "app.delivery", "app.handlers", "app.inbox", "app.keepalive",
            "app.calendar_feed", "app.calendar_out", "app.services.calendar_service",
-           "app.mail", "app.services.mail_service"]
+           "app.mail", "app.services.mail_service", "app.done_log"]
 
 
 @unittest.skipUnless(TEST_DB, "TEST_DATABASE_URL not set")
@@ -34,6 +34,7 @@ class DbTest(unittest.TestCase):
         import app.handlers  # noqa: F401  loads everything that has a clock
         import app.calendar_feed  # noqa: F401
         import app.calendar_out  # noqa: F401
+        import app.done_log  # noqa: F401
         import app.keepalive  # noqa: F401
         from app import delivery, telegram_service
         from app.db_service import tx

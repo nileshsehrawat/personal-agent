@@ -1,0 +1,9 @@
+{
+  "id": "done-log",
+  "name": "Done log",
+  "version": "1.0.0",
+  "minAppVersion": "1.5.0",
+  "description": "Writes the todos finished in the Telegram assistant into one note per week.",
+  "author": "Nilesh Sehrawat",
+  "isDesktopOnly": false
+}

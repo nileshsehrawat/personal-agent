@@ -81,6 +81,12 @@ from 08:00 to midnight, and overnight only when something is due before morning.
 
 `GET /` shows the running commit, when it started and when the cron last got through.
 
+### Done log in Obsidian
+
+`obsidian/done-log` is a small plugin that writes finished todos into one note per week. Copy the folder to `.obsidian/plugins/` in the vault, and add
+`data.json` with `{"url": "https://<APP_URL>", "key": "...", "folder": "Done Log"}`. The key comes from
+`python -c "from app import done_log; print(done_log.key())"` with the server's `TELEGRAM_WEBHOOK_SECRET`. It opens nothing but this log.
+
 ### Tests
 
 They need an empty throwaway Postgres with SSL on, and never call Telegram or Groq. Without `TEST_DATABASE_URL` only the pure tests run.

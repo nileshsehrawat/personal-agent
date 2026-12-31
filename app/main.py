@@ -22,11 +22,12 @@ if setup_problems():
     logger.critical(f"Not starting. Set these environment variables: {', '.join(setup_problems())}")
     raise SystemExit(1)
 
-from app import calendar_feed, calendar_out, delivery, inbox, keepalive, mail
+from app import calendar_feed, calendar_out, delivery, done_log, inbox, keepalive, mail
 from app.api import api, same_secret
 from app.config import ALLOWED_CHAT_IDS, API_KEY, CRON_SECRET, TELEGRAM_WEBHOOK_SECRET, now_local
 from app.db_service import close_idle, init_db
 from app.logs import log_failure
+from app.services import user_service
 
 MAX_BODY = 256 * 1024
 MAX_CONNECTIONS = 200  # so a flood can't use up the free server's memory
@@ -145,6 +146,18 @@ def calendar(token: str):
     headers = {"Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer", "X-Robots-Tag": "noindex"}
     return Response(calendar_out.build(user_id), media_type="text/calendar", headers=headers) if feed else \
         HTMLResponse(calendar_out.page(token), headers=headers)
+
+
+@app.get("/done-log")
+def finished(response: Response, weeks: int = 8, x_done_key: Optional[str] = Header(None)):
+    """What the user finished, as weekly notes for Obsidian."""
+    if not same_secret(x_done_key, done_log.key()):
+        raise HTTPException(status_code=401, detail="Invalid key")
+    user_id = user_service.get_user_id(next(iter(ALLOWED_CHAT_IDS))) if len(ALLOWED_CHAT_IDS) == 1 else None
+    if not user_id:
+        raise HTTPException(status_code=404, detail="Not found")
+    response.headers["Cache-Control"] = "private, no-store"
+    return {"weeks": done_log.notes(user_id, weeks)}
 
 
 @app.api_route("/cron/tick", methods=["GET", "POST"])
